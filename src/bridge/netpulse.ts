@@ -6,7 +6,8 @@
  *   ipcRenderer.invoke(channel)  →  @tauri-apps/api invoke(command)
  *   ipcRenderer.on(event)        →  событие бэкенда (`app.emit` в Rust) + `listen()`
  *
- * Новое относительно Electron-версии: `ssh.onHostKey` / `ssh.hostKeyDecision`
+ * Новое относительно Electron-версии: `ssh.onHostKey` / `ssh.hostKeyDecision`,
+ * `ssh.onProfilesChanged` (например, определена ОС сервера — логотип в списке хостов);
  * (подтверждение ключа SSH-сервера, TOFU).
  */
 import { invoke, type InvokeArgs } from '@tauri-apps/api/core'
@@ -169,6 +170,8 @@ export const netpulse = {
     onStatus: (cb: (ev: SshStatusEvent) => void): Unsubscribe => subscribe('ssh:status', cb),
     /** Новый для Tauri-версии: запрос подтверждения ключа сервера (TOFU). */
     onHostKey: (cb: (ev: SshHostKeyEvent) => void): Unsubscribe => subscribe('ssh:hostkey', cb),
+    /** Бэкенд изменил профили (например, определил ОС сервера) — перечитать список. */
+    onProfilesChanged: (cb: () => void): Unsubscribe => subscribe('ssh:profiles-changed', cb),
     /** Ответ на `onHostKey`; `false` в data — запрос уже неактуален. */
     hostKeyDecision: (query: SshHostKeyDecision): Promise<IpcResult<boolean>> =>
       call('ssh_hostkey_decision', { query })

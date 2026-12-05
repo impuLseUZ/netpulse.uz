@@ -1,29 +1,28 @@
 /**
  * SshPage — SSH-клиент + SFTP файловый менеджер (Модуль 8).
  *
- * Макет (как в Termius):
+ * Макет:
  *  ┌──────────────────────────────────────────────────────────┐
- *  │ [Tab1 ×] [Tab2 ×]  …  вкладки сессий                   │
- *  ├────────────────────────────────────────────────────────  │
- *  │ Профили  │  [Terminal] [Files]  ←── переключатель вида  │
- *  │ (панель) │  ─────────────────────────────────────────── │
- *  │          │  xterm.js / SftpBrowser                      │
+ *  │ [▦ Хосты] [Tab1 ×] [Tab2 ×]  …  вкладки сессий           │
+ *  ├──────────────────────────────────────────────────────────┤
+ *  │ «Хосты»: поиск / быстрое подключение + сетка карточек     │
+ *  │ (двойной клик — подключиться), либо активная сессия:      │
+ *  │ [Terminal] [Files] + xterm.js / SftpBrowser на всю ширину │
  *  └──────────────────────────────────────────────────────────┘
+ * Сессии остаются смонтированными при переходе на «Хосты».
  */
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import {
-  Plus, Terminal, Trash2, Edit2, Wifi, WifiOff,
-  Loader, X, ServerCrash, FolderOpen, Eye, EyeOff,
-} from 'lucide-react'
+import { Terminal, Wifi, WifiOff, Loader, X, ServerCrash, FolderOpen, LayoutGrid } from 'lucide-react'
 import { useSshStore } from '@/store/ssh'
 import { SshTerminal } from '@/components/SshTerminal'
 import { SftpBrowser } from '@/components/SftpBrowser'
 import { SshProfileForm } from '@/components/SshProfileForm'
 import { SshPasswordPrompt, type PasswordConnectResult } from '@/components/SshPasswordPrompt'
 import { SshHostKeyPrompt } from '@/components/SshHostKeyPrompt'
+import { SshHostsGrid, type QuickTarget } from '@/components/SshHostsGrid'
 import type { SshHostKeyEvent } from '@shared/ssh-types'
-import { Button, Pill, StatusDot } from '@/components/ui'
+import { Button, Pill } from '@/components/ui'
 import type { SshProfile, SshProfilePublic, SshSessionStatus } from '@shared/ssh-types'
 
 type SessionView = 'terminal' | 'sftp'
@@ -68,18 +67,6 @@ export function SshPage(): JSX.Element {
   }
   // Вид для каждой сессии: терминал или SFTP.
   const [sessionViews, setSessionViews] = useState<Record<string, SessionView>>({})
-  // Какие профили сейчас показывают host/username в открытом виде.
-  const [revealedIds, setRevealedIds] = useState<Set<string>>(new Set())
-
-  const toggleRevealed = (id: string): void => {
-    setRevealedIds((prev) => {
-      const next = new Set(prev)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      return next
-    })
-  }
-
   useEffect(() => { void loadProfiles() }, [loadProfiles])
 
   const getView = (sessionId: string): SessionView => sessionViews[sessionId] ?? 'terminal'
@@ -125,6 +112,30 @@ export function SshPage(): JSX.Element {
     setPromptProfile(null)
   }
 
+  /** Быстрое подключение из строки поиска: существующий профиль или новый. */
+  const handleQuickConnect = async (target: QuickTarget): Promise<void> => {
+    const existing = profiles.find(
+      (p) => p.username === target.username && p.host.toLowerCase() === target.host.toLowerCase() && p.port === target.port
+    )
+    if (existing) {
+      handleConnect(existing)
+      return
+    }
+    const id = globalThis.crypto?.randomUUID?.() ?? `quick-${Date.now()}`
+    const res = await window.netpulse.ssh.saveProfile({
+      id,
+      label: target.host,
+      host: target.host,
+      port: target.port,
+      username: target.username,
+      authType: 'password'
+    })
+    await loadProfiles()
+    if (res.ok) setPromptProfile(res.data)
+  }
+
+  const connectedIds = new Set(sessions.filter((s) => s.status === 'connected').map((s) => s.profileId))
+
   // ── Активная сессия ───────────────────────────────────────────────────────
 
   const activeSess = sessions.find((s) => s.sessionId === activeSessionId)
@@ -135,9 +146,22 @@ export function SshPage(): JSX.Element {
   return (
     <div className="h-full flex flex-col overflow-hidden">
 
-      {/* ── Строка вкладок сессий ── */}
+      {/* ── Вкладки: «Хосты» + сессии ── */}
       {sessions.length > 0 && (
         <div className="flex items-end gap-0 pl-2 pr-1 pt-1.5 bg-surface border-b border-border shrink-0 overflow-x-auto">
+          <div
+            onClick={() => setActiveSession(null)}
+            className={[
+              'flex items-center gap-1.5 px-3 py-1.5 text-xs cursor-pointer select-none',
+              'whitespace-nowrap border border-b-0 rounded-t-md transition-all',
+              activeSessionId === null
+                ? 'bg-bg text-fg border-border -mb-px z-10'
+                : 'bg-surface-2 text-muted border-transparent hover:text-fg hover:bg-surface',
+            ].join(' ')}
+          >
+            <LayoutGrid size={11} />
+            <span>{t('ssh.hosts')}</span>
+          </div>
           {sessions.map((sess) => {
             const isActive = sess.sessionId === activeSessionId
             return (
@@ -157,6 +181,7 @@ export function SshPage(): JSX.Element {
                 <button
                   onClick={(e) => { e.stopPropagation(); void closeSession(sess.sessionId) }}
                   className="ml-0.5 text-muted hover:text-danger transition-colors"
+                  title={t('ssh.closeTab')}
                 >
                   <X size={11} />
                 </button>
@@ -167,207 +192,111 @@ export function SshPage(): JSX.Element {
       )}
 
       {/* ── Основной контент ── */}
-      <div className="flex flex-1 overflow-hidden">
+      <div className="flex-1 flex flex-col overflow-hidden">
 
-        {/* ── Левая панель — профили ── */}
-        <aside className="w-64 shrink-0 bg-surface border-r border-border flex flex-col">
-          {/* Заголовок */}
-          <div className="flex items-center justify-between px-3 py-2.5 border-b border-border">
-            <span className="text-[11px] font-semibold text-muted uppercase tracking-wider">
-              {t('ssh.profiles')}
-            </span>
-            <button
-              onClick={handleNewProfile}
-              title={t('ssh.newProfile')}
-              className="text-muted hover:text-fg transition-colors"
-            >
-              <Plus size={15} />
-            </button>
+        {/* Переключатель Terminal / Files — только когда есть активная подключённая сессия */}
+        {activeSess && activeSess.status === 'connected' && (
+          <div className="flex items-center gap-1.5 px-3 py-1.5 bg-surface border-b border-border shrink-0">
+            <Pill active={activeView === 'terminal'} onClick={() => setView(activeSess.sessionId, 'terminal')}>
+              <span className="inline-flex items-center gap-1.5">
+                <Terminal size={13} />
+                {t('ssh.viewTerminal')}
+              </span>
+            </Pill>
+            <Pill active={activeView === 'sftp'} onClick={() => setView(activeSess.sessionId, 'sftp')}>
+              <span className="inline-flex items-center gap-1.5">
+                <FolderOpen size={13} />
+                {t('ssh.viewFiles')}
+              </span>
+            </Pill>
           </div>
+        )}
 
-          {/* Список профилей */}
-          <div className="flex-1 overflow-y-auto py-1">
-            {profiles.length === 0 && (
-              <div className="flex flex-col items-center gap-2 px-3 py-8 text-center">
-                <Terminal size={24} className="text-muted/40" strokeWidth={1.5} />
-                <p className="text-xs text-muted">{t('ssh.noProfiles')}</p>
-                <button
-                  onClick={handleNewProfile}
-                  className="text-xs text-accent hover:underline"
-                >
-                  {t('ssh.newProfile')}
-                </button>
-              </div>
-            )}
-            {profiles.map((p) => {
-              const isConnected = sessions.some(
-                (s) => s.profileId === p.id && s.status === 'connected'
-              )
-              return (
-                <div
-                  key={p.id}
-                  className="group flex items-center gap-2 px-3 py-2 hover:bg-surface-2 cursor-pointer"
-                  onDoubleClick={() => handleConnect(p)}
-                >
-                  {/* Индикатор активного соединения */}
-                  <StatusDot tone={isConnected ? 'ok' : 'muted'} pulse={isConnected} className="shrink-0" />
-
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm text-fg truncate font-medium">{p.label}</p>
-                    {revealedIds.has(p.id) ? (
-                      <p className="text-[11px] text-muted font-mono break-all">
-                        {p.username}@{p.host}:{p.port}
-                      </p>
-                    ) : (
-                      <p className="text-[11px] text-muted font-mono">••••••••••••</p>
-                    )}
-                  </div>
-
-                  {/* Кнопки — при ховере */}
-                  <div className="opacity-0 group-hover:opacity-100 flex gap-1 transition-opacity shrink-0">
-                    <button
-                      onClick={(e) => { e.stopPropagation(); toggleRevealed(p.id) }}
-                      className="text-muted hover:text-fg transition-colors"
-                      title={revealedIds.has(p.id) ? t('ssh.hideDetails') : t('ssh.showDetails')}
-                    >
-                      {revealedIds.has(p.id) ? <EyeOff size={13} /> : <Eye size={13} />}
-                    </button>
-                    <button
-                      onClick={(e) => { e.stopPropagation(); handleEditProfile(p) }}
-                      className="text-muted hover:text-fg transition-colors"
-                      title={t('ssh.editProfile')}
-                    >
-                      <Edit2 size={13} />
-                    </button>
-                    <button
-                      onClick={(e) => { e.stopPropagation(); void handleDeleteProfile(p.id) }}
-                      className="text-muted hover:text-danger transition-colors"
-                      title={t('ssh.deleteProfile')}
-                    >
-                      <Trash2 size={13} />
-                    </button>
-                  </div>
-                </div>
-              )
-            })}
-          </div>
-
-          {profiles.length > 0 && (
-            <p className="text-[10px] text-muted/60 px-3 py-2 border-t border-border">
-              {t('ssh.doubleClickHint')}
-            </p>
-          )}
-        </aside>
-
-        {/* ── Правая часть: терминал / SFTP ── */}
-        <div className="flex-1 flex flex-col overflow-hidden">
-
-          {/* Переключатель Terminal / Files — только когда есть активная подключённая сессия */}
-          {activeSess && activeSess.status === 'connected' && (
-            <div className="flex items-center gap-1.5 px-3 py-1.5 bg-surface border-b border-border shrink-0">
-              <Pill active={activeView === 'terminal'} onClick={() => setView(activeSess.sessionId, 'terminal')}>
-                <span className="inline-flex items-center gap-1.5">
-                  <Terminal size={13} />
-                  {t('ssh.viewTerminal')}
-                </span>
-              </Pill>
-              <Pill active={activeView === 'sftp'} onClick={() => setView(activeSess.sessionId, 'sftp')}>
-                <span className="inline-flex items-center gap-1.5">
-                  <FolderOpen size={13} />
-                  {t('ssh.viewFiles')}
-                </span>
-              </Pill>
+        <div className="flex-1 relative overflow-hidden">
+          {/* Экран «Хосты» */}
+          {!activeSess && (
+            <div className="absolute inset-0 z-10">
+              <SshHostsGrid
+                profiles={profiles}
+                connectedIds={connectedIds}
+                onConnect={handleConnect}
+                onQuickConnect={(target) => void handleQuickConnect(target)}
+                onNew={handleNewProfile}
+                onEdit={handleEditProfile}
+                onDelete={(p) => void handleDeleteProfile(p.id)}
+              />
             </div>
           )}
 
-          {/* Контент */}
-          <div className="flex-1 relative overflow-hidden">
-            {sessions.length === 0 ? (
-              /* Экран приветствия */
-              <div className="h-full flex flex-col items-center justify-center gap-5 text-center px-8 bg-term">
-                <div className="w-14 h-14 rounded-card bg-accent/10 border border-accent/20 flex items-center justify-center">
-                  <Terminal size={28} className="text-accent" strokeWidth={1.5} />
-                </div>
-                <div>
-                  <p className="text-term-fg font-semibold text-base">{t('ssh.welcome')}</p>
-                  <p className="text-sm text-muted mt-1">{t('ssh.welcomeHint')}</p>
-                </div>
-                <Button variant="primary" onClick={handleNewProfile}>
-                  <Plus size={15} />
-                  {t('ssh.newProfile')}
-                </Button>
-              </div>
-            ) : (
-              sessions.map((sess) => {
-                const isActive = sess.sessionId === activeSessionId
-                const view = getView(sess.sessionId)
-                return (
-                  <div
-                    key={sess.sessionId}
-                    className="absolute inset-0"
-                    style={{ display: isActive ? 'flex' : 'none', flexDirection: 'column' }}
-                  >
-                    {/* Оверлей connecting / error / disconnected */}
-                    {sess.status !== 'connected' && (
-                      <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-term/95 backdrop-blur-sm">
-                        {sess.status === 'connecting' && (
-                          <>
-                            <Loader size={28} className="text-accent animate-spin" />
-                            <p className="text-sm text-muted">{t('ssh.connecting')}</p>
-                            <p className="text-xs text-muted/60 font-mono">{sess.host}</p>
-                          </>
-                        )}
-                        {sess.status === 'error' && (
-                          <>
-                            <div className="w-12 h-12 rounded-full bg-danger/10 flex items-center justify-center">
-                              <ServerCrash size={22} className="text-danger" />
-                            </div>
-                            <p className="text-sm text-term-fg font-medium">{t('ssh.errorConnect')}</p>
-                            <p className="text-xs text-danger/80 max-w-xs text-center leading-relaxed">
-                              {sess.error}
-                            </p>
-                            <Button size="sm" variant="secondary" onClick={() => void closeSession(sess.sessionId)} className="mt-1">
-                              {t('ssh.closeTab')}
-                            </Button>
-                          </>
-                        )}
-                        {sess.status === 'disconnected' && (
-                          <>
-                            <WifiOff size={24} className="text-muted" />
-                            <p className="text-sm text-muted">{t('ssh.disconnected')}</p>
-                            <Button size="sm" variant="secondary" onClick={() => void closeSession(sess.sessionId)} className="mt-1">
-                              {t('ssh.closeTab')}
-                            </Button>
-                          </>
-                        )}
-                      </div>
+          {/* Сессии — всегда смонтированы, видна только активная */}
+          {sessions.map((sess) => {
+            const isActive = sess.sessionId === activeSessionId
+            const view = getView(sess.sessionId)
+            return (
+              <div
+                key={sess.sessionId}
+                className="absolute inset-0"
+                style={{ display: isActive ? 'flex' : 'none', flexDirection: 'column' }}
+              >
+                {/* Оверлей connecting / error / disconnected */}
+                {sess.status !== 'connected' && (
+                  <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-term/95 backdrop-blur-sm">
+                    {sess.status === 'connecting' && (
+                      <>
+                        <Loader size={28} className="text-accent animate-spin" />
+                        <p className="text-sm text-muted">{t('ssh.connecting')}</p>
+                        <p className="text-xs text-muted/60 font-mono">{sess.host}</p>
+                      </>
                     )}
-
-                    {/* Терминал — всегда монтирован, просто скрыт через CSS */}
-                    <div
-                      className="absolute inset-0"
-                      style={{ display: view === 'terminal' ? 'block' : 'none' }}
-                    >
-                      <SshTerminal
-                        sessionId={sess.sessionId}
-                        host={sess.host}
-                        active={isActive && view === 'terminal'}
-                      />
-                    </div>
-
-                    {/* SFTP — монтируется только когда переключились */}
-                    {view === 'sftp' && sess.status === 'connected' && (
-                      <SftpBrowser
-                        sessionId={sess.sessionId}
-                        serverLabel={sess.label}
-                        active={isActive && view === 'sftp'}
-                      />
+                    {sess.status === 'error' && (
+                      <>
+                        <div className="w-12 h-12 rounded-full bg-danger/10 flex items-center justify-center">
+                          <ServerCrash size={22} className="text-danger" />
+                        </div>
+                        <p className="text-sm text-term-fg font-medium">{t('ssh.errorConnect')}</p>
+                        <p className="text-xs text-danger/80 max-w-xs text-center leading-relaxed">
+                          {sess.error}
+                        </p>
+                        <Button size="sm" variant="secondary" onClick={() => void closeSession(sess.sessionId)} className="mt-1">
+                          {t('ssh.closeTab')}
+                        </Button>
+                      </>
+                    )}
+                    {sess.status === 'disconnected' && (
+                      <>
+                        <WifiOff size={24} className="text-muted" />
+                        <p className="text-sm text-muted">{t('ssh.disconnected')}</p>
+                        <Button size="sm" variant="secondary" onClick={() => void closeSession(sess.sessionId)} className="mt-1">
+                          {t('ssh.closeTab')}
+                        </Button>
+                      </>
                     )}
                   </div>
-                )
-              })
-            )}
-          </div>
+                )}
+
+                {/* Терминал — всегда монтирован, просто скрыт через CSS */}
+                <div
+                  className="absolute inset-0"
+                  style={{ display: view === 'terminal' ? 'block' : 'none' }}
+                >
+                  <SshTerminal
+                    sessionId={sess.sessionId}
+                    host={sess.host}
+                    active={isActive && view === 'terminal'}
+                  />
+                </div>
+
+                {/* SFTP — монтируется только когда переключились */}
+                {view === 'sftp' && sess.status === 'connected' && (
+                  <SftpBrowser
+                    sessionId={sess.sessionId}
+                    serverLabel={sess.label}
+                    active={isActive && view === 'sftp'}
+                  />
+                )}
+              </div>
+            )
+          })}
         </div>
       </div>
 

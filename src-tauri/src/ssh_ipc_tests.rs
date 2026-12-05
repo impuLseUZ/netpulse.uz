@@ -680,3 +680,58 @@ fn host_key_prompt_pauses_connect_timeout() {
     decide(&w, "slow", true);
     wait_for(&status, T, status_for("slow", "connected"));
 }
+
+/// После подключения бэкенд определяет ОС сервера (логотип в списке хостов),
+/// сохраняет её в профиле и сообщает фронту; редактирование её не стирает.
+#[test]
+fn os_detected_after_connect_and_kept_on_edit() {
+    let dir = test_dir("ssh-os");
+    let srv = ssh_test_server::start(dir.join("srv"));
+    let (app, w) = app_in(&dir.join("app"));
+    let status = events(&app, "ssh:status");
+    let changed = events(&app, "ssh:profiles-changed");
+    auto_trust(&app, &w);
+
+    invoke(
+        &w,
+        "ssh_save_profile",
+        profile(srv.port, "po", "password", Some("secret"), None),
+    )
+    .unwrap();
+    assert!(invoke(&w, "ssh_list_profiles", json!({})).unwrap()[0]
+        .get("osId")
+        .is_none());
+
+    invoke(
+        &w,
+        "ssh_connect",
+        json!({ "query": { "sessionId": "os-1", "profileId": "po" } }),
+    )
+    .unwrap();
+    wait_for(&status, T, status_for("os-1", "connected"));
+    changed.recv_timeout(T).expect("profiles-changed event");
+    assert_eq!(
+        invoke(&w, "ssh_list_profiles", json!({})).unwrap()[0]["osId"],
+        "ubuntu"
+    );
+    // Терминал после пробы продолжает работать.
+    invoke(
+        &w,
+        "ssh_disconnect",
+        json!({ "query": { "sessionId": "os-1" } }),
+    )
+    .unwrap();
+
+    // Правка названия — ОС остаётся; смена хоста — сбрасывается.
+    let mut edit = profile(srv.port, "po", "password", Some("secret"), None);
+    edit["query"]["label"] = json!("Renamed");
+    assert_eq!(
+        invoke(&w, "ssh_save_profile", edit.clone()).unwrap()["osId"],
+        "ubuntu"
+    );
+    edit["query"]["host"] = json!("localhost");
+    assert!(invoke(&w, "ssh_save_profile", edit)
+        .unwrap()
+        .get("osId")
+        .is_none());
+}

@@ -165,6 +165,31 @@ impl russh::server::Handler for SshHandler {
         Ok(())
     }
 
+    /// exec: на запрос определения ОС отвечаем как Ubuntu, остальное — пусто.
+    async fn exec_request(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        session.channel_success(channel)?;
+        if data.starts_with(b"cat /etc/os-release") {
+            session.data(
+                channel,
+                b"NAME=\"Ubuntu\"
+VERSION_ID=\"24.04\"
+ID=ubuntu
+ID_LIKE=debian
+"
+                .to_vec(),
+            )?;
+        }
+        session.exit_status_request(channel, 0)?;
+        session.eof(channel)?;
+        session.close(channel)?;
+        Ok(())
+    }
+
     async fn window_change_request(
         &mut self,
         channel: ChannelId,

@@ -38,6 +38,8 @@ export interface SshProfile {
 export type SshProfilePublic = Omit<SshProfile, 'password' | 'privateKey'> & {
   /** Есть ли сохранённый пароль/ключ (для UI: показывать ли prompt). */
   hasPassword: boolean
+  /** ОС сервера (`ubuntu`, `debian`, `macos`…) — бэкенд определяет после подключения. */
+  osId?: string
 }
 
 /** Команда подключения из renderer в main. */

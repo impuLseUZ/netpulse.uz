@@ -29,8 +29,8 @@ interface SshState {
   openSession: (profileId: string, password?: string, privateKey?: string) => Promise<void>
   /** Закрыть сессию. */
   closeSession: (sessionId: string) => Promise<void>
-  /** Переключить активную вкладку. */
-  setActiveSession: (sessionId: string) => void
+  /** Переключить активную вкладку; `null` — экран «Хосты». */
+  setActiveSession: (sessionId: string | null) => void
   /** Зарегистрировать push-подписки. */
   subscribeEvents: () => void
   /** Внутренний апдейт статуса сессии. */
@@ -99,6 +99,8 @@ export const useSshStore = create<SshState>((set, get) => ({
     window.netpulse.ssh.onStatus((ev: import('@shared/ssh-types').SshStatusEvent) => {
       get()._updateStatus(ev.sessionId, ev.status, ev.error)
     })
+    // После подключения бэкенд определяет ОС сервера — обновляем логотипы.
+    window.netpulse.ssh.onProfilesChanged(() => void get().loadProfiles())
 
     // onData обрабатывается напрямую в компоненте терминала через ref,
     // чтобы не гонять PTY-данные через React state (слишком высокая частота).

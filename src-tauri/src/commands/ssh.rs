@@ -32,6 +32,11 @@ use crate::store::JsonStore;
 pub const DATA_EVENT: &str = "ssh:data";
 pub const STATUS_EVENT: &str = "ssh:status";
 pub const HOSTKEY_EVENT: &str = "ssh:hostkey";
+/// Список профилей изменился на стороне бэкенда (например, определена ОС сервера).
+pub const PROFILES_EVENT: &str = "ssh:profiles-changed";
+/// Команда на сервере для определения ОС: константа, без пользовательского ввода.
+const OS_PROBE_COMMAND: &str = "cat /etc/os-release 2>/dev/null || uname -s";
+const OS_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const READY_TIMEOUT: Duration = Duration::from_secs(15);
 const KEEPALIVE: Duration = Duration::from_secs(10);
 /// Сколько ждём решения пользователя по ключу сервера.
@@ -79,6 +84,9 @@ struct StoredProfile {
     note: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_connected_at: Option<u64>,
+    /// ОС сервера (`ubuntu`, `debian`, `macos`…) — определяется после подключения.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    os_id: Option<String>,
 }
 
 /// То, что видит фронт (`SshProfilePublic`).
@@ -96,6 +104,8 @@ pub struct SshProfilePublic {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_connected_at: Option<u64>,
     pub has_password: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub os_id: Option<String>,
 }
 
 impl StoredProfile {
@@ -110,6 +120,7 @@ impl StoredProfile {
             note: self.note.clone(),
             last_connected_at: self.last_connected_at,
             has_password: self.password_enc.is_some() || self.private_key_enc.is_some(),
+            os_id: self.os_id.clone(),
         }
     }
 }
@@ -615,6 +626,31 @@ async fn run_session<R: Runtime>(
         Ok(())
     });
 
+    // ОС сервера для логотипа в списке хостов — отдельным каналом, не мешая терминалу.
+    if let Some(h) = entry.handle.lock().await.clone() {
+        let (app, profile_id) = (app.clone(), profile_id.clone());
+        tauri::async_runtime::spawn(async move {
+            if let Some(os) = detect_os(&h).await {
+                let state = app.state::<SshState>();
+                let changed = state
+                    .profiles
+                    .update(|list| {
+                        Ok(match list.iter_mut().find(|p| p.id == profile_id) {
+                            Some(p) if p.os_id.as_deref() != Some(os.as_str()) => {
+                                p.os_id = Some(os);
+                                true
+                            }
+                            _ => false,
+                        })
+                    })
+                    .unwrap_or(false);
+                if changed {
+                    let _ = app.emit(PROFILES_EVENT, ());
+                }
+            }
+        });
+    }
+
     let mut out = Utf8Stream::default();
     let mut err = Utf8Stream::default();
     while let Some(msg) = reader.wait().await {
@@ -640,6 +676,112 @@ async fn run_session<R: Runtime>(
         let _ = sftp.close().await;
     }
     state.remove_if_same(&sid, &entry);
+}
+
+// ─── Определение ОС сервера ─────────────────────────────────────────────────
+
+/// Идентификаторы, для которых во фронте есть логотип (`src/lib/osLogos.ts`).
+const KNOWN_OS: &[&str] = &[
+    "ubuntu",
+    "kubuntu",
+    "debian",
+    "centos",
+    "fedora",
+    "arch",
+    "alpine",
+    "rhel",
+    "rocky",
+    "almalinux",
+    "opensuse",
+    "sles",
+    "linuxmint",
+    "manjaro",
+    "kali",
+    "raspbian",
+    "gentoo",
+    "nixos",
+    "pop",
+    "elementary",
+    "zorin",
+    "void",
+    "slackware",
+    "endeavouros",
+    "deepin",
+    "astra",
+    "openwrt",
+    "freebsd",
+    "openbsd",
+    "macos",
+    "windows",
+    "linux",
+];
+
+/// Вывод `cat /etc/os-release || uname -s` → канонический идентификатор ОС.
+/// Неизвестный `ID` — по `ID_LIKE` (например, «ubuntu debian»), иначе просто `linux`.
+pub fn parse_os(stdout: &str, stderr: &str) -> Option<String> {
+    let field = |key: &str| {
+        stdout.lines().find_map(|l| {
+            let v = l.trim().strip_prefix(key)?.strip_prefix('=')?;
+            Some(v.trim().trim_matches(['"', '\'']).to_lowercase())
+        })
+    };
+    let canon = |id: &str| -> Option<String> {
+        let id = if id.starts_with("opensuse") {
+            "opensuse"
+        } else {
+            id
+        };
+        KNOWN_OS.contains(&id).then(|| id.to_string())
+    };
+    if let Some(id) = field("ID") {
+        if let Some(c) = canon(&id) {
+            return Some(c);
+        }
+        let like = field("ID_LIKE").unwrap_or_default();
+        return Some(
+            like.split_whitespace()
+                .find_map(|l| canon(if l == "suse" { "opensuse" } else { l }))
+                .unwrap_or_else(|| "linux".into()),
+        );
+    }
+    match stdout.trim() {
+        "Darwin" => return Some("macos".into()),
+        "Linux" => return Some("linux".into()),
+        "FreeBSD" => return Some("freebsd".into()),
+        "OpenBSD" => return Some("openbsd".into()),
+        _ => {}
+    }
+    // OpenSSH для Windows: команды cat/uname в cmd.exe нет.
+    let all = format!("{stdout}\n{stderr}").to_lowercase();
+    (all.contains("is not recognized") || all.contains("windows")).then(|| "windows".into())
+}
+
+async fn detect_os(handle: &Handle<ClientHandler>) -> Option<String> {
+    let probe = async {
+        let mut ch = handle.channel_open_session().await.ok()?;
+        ch.exec(true, OS_PROBE_COMMAND).await.ok()?;
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        while let Some(msg) = ch.wait().await {
+            match msg {
+                ChannelMsg::Data { data } => out.extend_from_slice(&data),
+                ChannelMsg::ExtendedData { data, .. } => err.extend_from_slice(&data),
+                ChannelMsg::Close => break,
+                _ => {}
+            }
+            if out.len() + err.len() > 64 * 1024 {
+                break;
+            }
+        }
+        let _ = ch.close().await;
+        parse_os(
+            &String::from_utf8_lossy(&out),
+            &String::from_utf8_lossy(&err),
+        )
+    };
+    tokio::time::timeout(OS_PROBE_TIMEOUT, probe)
+        .await
+        .ok()
+        .flatten()
 }
 
 // ─── Команды ────────────────────────────────────────────────────────────────
@@ -679,16 +821,28 @@ pub fn ssh_save_profile(
         auth_type: query.auth_type,
         note: query.note,
         last_connected_at: query.last_connected_at,
+        os_id: None,
     };
-    let public = stored.public();
     state.profiles.update(|list| {
+        let mut stored = stored;
         match list.iter_mut().find(|p| p.id == stored.id) {
-            Some(existing) => *existing = stored,
-            None => list.push(stored),
+            Some(existing) => {
+                // ОС фронт не присылает — сохраняем найденную, пока адрес тот же.
+                if existing.host.eq_ignore_ascii_case(&stored.host) && existing.port == stored.port
+                {
+                    stored.os_id = existing.os_id.clone();
+                }
+                let public = stored.public();
+                *existing = stored;
+                Ok(public)
+            }
+            None => {
+                let public = stored.public();
+                list.push(stored);
+                Ok(public)
+            }
         }
-        Ok(())
-    })?;
-    Ok(public)
+    })
 }
 
 #[tauri::command]
@@ -839,9 +993,87 @@ mod tests {
             private_key_enc: None,
             note: None,
             last_connected_at: None,
+            os_id: Some("ubuntu".into()),
         };
         let v = serde_json::to_value(p.public()).unwrap();
         assert_eq!(v["hasPassword"], true);
         assert!(v.get("password").is_none() && v.get("passwordEnc").is_none());
+        assert_eq!(v["osId"], "ubuntu");
+    }
+
+    #[test]
+    fn os_detection_from_os_release_and_uname() {
+        let ubuntu = "PRETTY_NAME=\"Ubuntu 24.04 LTS\"
+NAME=\"Ubuntu\"
+VERSION_ID=\"24.04\"
+ID=ubuntu
+ID_LIKE=debian
+";
+        assert_eq!(parse_os(ubuntu, "").as_deref(), Some("ubuntu"));
+        assert_eq!(
+            parse_os(
+                "ID=\"rocky\"
+ID_LIKE=\"rhel centos fedora\"
+",
+                ""
+            )
+            .as_deref(),
+            Some("rocky")
+        );
+        assert_eq!(
+            parse_os(
+                "ID=\"opensuse-leap\"
+ID_LIKE=\"suse opensuse\"
+",
+                ""
+            )
+            .as_deref(),
+            Some("opensuse")
+        );
+        // Неизвестный дистрибутив — по ID_LIKE, а совсем незнакомый — просто linux.
+        assert_eq!(
+            parse_os(
+                "ID=neon
+ID_LIKE=\"ubuntu debian\"
+",
+                ""
+            )
+            .as_deref(),
+            Some("ubuntu")
+        );
+        assert_eq!(
+            parse_os(
+                "ID=mysteryos
+",
+                ""
+            )
+            .as_deref(),
+            Some("linux")
+        );
+        assert_eq!(
+            parse_os(
+                "Darwin
+", ""
+            )
+            .as_deref(),
+            Some("macos")
+        );
+        assert_eq!(
+            parse_os(
+                "FreeBSD
+", ""
+            )
+            .as_deref(),
+            Some("freebsd")
+        );
+        assert_eq!(
+            parse_os(
+                "",
+                "'cat' is not recognized as an internal or external command"
+            )
+            .as_deref(),
+            Some("windows")
+        );
+        assert_eq!(parse_os("", ""), None);
     }
 }
