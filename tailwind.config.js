@@ -23,6 +23,9 @@ export default {
         knob: 'rgb(var(--knob) / <alpha-value>)'
       },
       fontFamily: {
+        // Inter — латиница и цифры, Medeo Sans — кириллица (и казахские буквы):
+        // у Inter встроены только подмножества latin/latin-ext. Оба — в src/assets/fonts.
+        sans: ['Inter', 'Medeo Sans', 'system-ui', '-apple-system', 'Segoe UI', 'Roboto', 'sans-serif'],
         mono: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'Consolas', 'monospace']
       },
       borderRadius: {
