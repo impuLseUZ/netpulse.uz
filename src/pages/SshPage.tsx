@@ -292,6 +292,7 @@ export function SshPage(): JSX.Element {
                     sessionId={sess.sessionId}
                     serverLabel={sess.label}
                     active={isActive && view === 'sftp'}
+                    osId={profiles.find((pr) => pr.id === sess.profileId)?.osId}
                   />
                 )}
               </div>

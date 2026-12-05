@@ -749,6 +749,91 @@ pub fn sftp_local_list<R: Runtime>(
     })
 }
 
+// ─── Локальные файловые операции (левая панель) ────────────────────────────
+// В Electron-версии кнопки «Новая папка / Переименовать / Удалить» в локальной
+// панели были, но ничего не делали. Удаление — в корзину ОС, не безвозвратно.
+
+#[derive(Debug, Deserialize)]
+pub struct LocalPathQuery {
+    pub path: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalRenameQuery {
+    pub old_path: String,
+    pub new_path: String,
+}
+
+fn local_entry(path: &Path) -> AppResult<LocalEntry> {
+    let meta = std::fs::metadata(path)?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string_lossy().into_owned());
+    let modified_at = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs_f64() * 1000.0)
+        .unwrap_or(0.0);
+    Ok(LocalEntry {
+        kind: kind_of(&name, meta.is_dir()).to_string(),
+        name,
+        path: path.to_string_lossy().into_owned(),
+        is_directory: meta.is_dir(),
+        size: meta.len(),
+        modified_at,
+    })
+}
+
+/// Сведения о локальном пути — для файлов, перетащенных из проводника.
+#[tauri::command]
+pub fn sftp_local_stat(query: LocalPathQuery) -> AppResult<LocalEntry> {
+    local_entry(Path::new(&query.path))
+}
+
+/// Создать папку (вместе с недостающими родителями; существующая — не ошибка:
+/// так же создаются каталоги при скачивании папки целиком).
+#[tauri::command]
+pub fn sftp_local_mkdir(query: LocalPathQuery) -> AppResult<()> {
+    std::fs::create_dir_all(&query.path)?;
+    Ok(())
+}
+
+/// Переименовать; существующий файл с новым именем не затирается.
+#[tauri::command]
+pub fn sftp_local_rename(query: LocalRenameQuery) -> AppResult<()> {
+    if Path::new(&query.new_path).exists() {
+        return Err(AppError::new(
+            "E_EXISTS",
+            format!("Уже существует: {}", base_name(&query.new_path)),
+        ));
+    }
+    std::fs::rename(&query.old_path, &query.new_path)?;
+    Ok(())
+}
+
+/// Удалить в корзину ОС (Recycle Bin / Trash) — можно восстановить.
+#[tauri::command]
+pub fn sftp_local_delete(query: LocalPathQuery) -> AppResult<()> {
+    trash::delete(&query.path)
+        .map_err(|e| AppError::new("E_TRASH", format!("Не удалось переместить в корзину: {e}")))
+}
+
+/// Абсолютный путь на сервере (`.` → домашняя папка пользователя).
+#[tauri::command]
+pub async fn sftp_realpath(
+    state: State<'_, SshState>,
+    query: RemotePathQuery,
+) -> AppResult<String> {
+    sftp_of(&state, &query.session_id)
+        .await?
+        .canonicalize(query.remote_path)
+        .await
+        .map_err(sftp_err)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -802,6 +887,41 @@ mod tests {
         // каталоги сверху
         let first_file = entries.iter().position(|e| !e.is_directory).unwrap();
         assert!(entries[..first_file].iter().all(|e| e.is_directory));
+    }
+
+    #[test]
+    fn local_mkdir_rename_stat() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("test-tmp")
+            .join(format!("local-ops-{}", std::process::id()));
+        let nested = dir.join("a").join("b");
+        let q = |p: &Path| LocalPathQuery {
+            path: p.to_string_lossy().into_owned(),
+        };
+        sftp_local_mkdir(q(&nested)).unwrap();
+        sftp_local_mkdir(q(&nested)).unwrap(); // существующая — не ошибка
+        std::fs::write(dir.join("x.txt"), b"hello").unwrap();
+        std::fs::write(dir.join("y.txt"), b"other").unwrap();
+        let st = sftp_local_stat(q(&dir.join("x.txt"))).unwrap();
+        assert_eq!(
+            (st.name.as_str(), st.size, st.is_directory, st.kind.as_str()),
+            ("x.txt", 5, false, "text")
+        );
+        assert!(sftp_local_stat(q(&dir.join("a"))).unwrap().is_directory);
+        let r = |a: &str, b: &str| LocalRenameQuery {
+            old_path: dir.join(a).to_string_lossy().into_owned(),
+            new_path: dir.join(b).to_string_lossy().into_owned(),
+        };
+        // Не затирает существующий файл.
+        assert_eq!(
+            sftp_local_rename(r("x.txt", "y.txt")).unwrap_err().code,
+            "E_EXISTS"
+        );
+        sftp_local_rename(r("x.txt", "z.txt")).unwrap();
+        assert_eq!(std::fs::read(dir.join("z.txt")).unwrap(), b"hello");
+        assert!(sftp_local_stat(q(&dir.join("nope"))).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

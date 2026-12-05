@@ -288,6 +288,16 @@ fn sftp_full_cycle_and_cancel() {
         json!({ "query": { "sessionId": "ssh-s" } }),
     )
     .unwrap();
+    // «.» — домашняя папка (у тестового сервера это корень).
+    assert_eq!(
+        invoke(
+            &w,
+            "sftp_realpath",
+            json!({ "query": { "sessionId": "ssh-s", "remotePath": "." } })
+        )
+        .unwrap(),
+        "/"
+    );
     invoke(
         &w,
         "sftp_mkdir",

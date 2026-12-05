@@ -45,6 +45,7 @@ import type {
   SftpProgressEvent,
   LocalListQuery,
   LocalListResult,
+  LocalEntry,
   SftpTransferQuery,
   SftpCancelQuery
 } from '@shared/ssh-types'
@@ -188,6 +189,15 @@ export const netpulse = {
     delete: (query: SftpDeleteQuery): Promise<IpcResult<void>> => call('sftp_delete', { query }),
     localList: (query: LocalListQuery & { getHome?: boolean }): Promise<IpcResult<LocalListResult>> =>
       call('sftp_local_list', { query }),
+    /** Новые для Tauri-версии: домашняя папка на сервере и операции в локальной панели. */
+    realpath: (sessionId: string, remotePath: string): Promise<IpcResult<string>> =>
+      call('sftp_realpath', { query: { sessionId, remotePath } }),
+    localStat: (path: string): Promise<IpcResult<LocalEntry>> => call('sftp_local_stat', { query: { path } }),
+    localMkdir: (path: string): Promise<IpcResult<void>> => call('sftp_local_mkdir', { query: { path } }),
+    localRename: (oldPath: string, newPath: string): Promise<IpcResult<void>> =>
+      call('sftp_local_rename', { query: { oldPath, newPath } }),
+    /** В корзину ОС, не безвозвратно. */
+    localDelete: (path: string): Promise<IpcResult<void>> => call('sftp_local_delete', { query: { path } }),
     transferToRemote: (query: SftpTransferQuery): Promise<IpcResult<void>> =>
       call('sftp_transfer_to_remote', { query }),
     transferToLocal: (query: SftpTransferQuery): Promise<IpcResult<void>> =>
