@@ -1,0 +1,99 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/*
+ * NetPulse design direction: a network operations workbench, not a SaaS
+ * dashboard. Accent is an oscilloscope-trace cyan; --term is a fixed dark
+ * console surface (terminals stay dark in both themes, like every other
+ * NOC/IDE terminal panel).
+ */
+
+/* Светлая тема (по умолчанию) — daylight workbench */
+:root {
+  --bg: 249 250 252;
+  --surface: 255 255 255;
+  --surface-2: 238 241 245;
+  --surface-3: 255 255 255;
+  --border: 221 226 233;
+  --border-strong: 200 207 217;
+  --fg: 16 23 32;
+  --muted: 100 111 128;
+  --accent: 13 138 128;
+  --accent-fg: 255 255 255;
+  --ok: 21 138 76;
+  --warn: 168 106 10;
+  --danger: 200 38 38;
+
+  --term-bg: 11 14 20;
+  --term-fg: 226 232 240;
+  --knob: 255 255 255;
+
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+}
+
+/* Тёмная тема — NOC at night */
+.dark {
+  --bg: 9 12 18;
+  --surface: 15 20 29;
+  --surface-2: 21 27 38;
+  --surface-3: 27 34 46;
+  --border: 33 41 55;
+  --border-strong: 46 56 73;
+  --fg: 227 233 242;
+  --muted: 138 148 164;
+  --accent: 46 230 200;
+  --accent-fg: 7 14 18;
+  --ok: 61 220 132;
+  --warn: 245 166 35;
+  --danger: 239 91 91;
+
+  --term-bg: 11 14 20;
+  --term-fg: 226 232 240;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  /* Окно приложения никогда не должно скроллиться как документ — каждая
+     панель управляет своей прокруткой сама. Без этого малейший
+     субпиксельный оверфлоу где-то внутри (например, при подключении SSH)
+     создаёт лишний скроллбар поверх всего окна. */
+  overflow: hidden;
+}
+
+body {
+  margin: 0;
+  background-color: rgb(var(--bg));
+  color: rgb(var(--fg));
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+h1, h2, h3 {
+  text-wrap: balance;
+  letter-spacing: -0.01em;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: rgb(var(--border));
+  border-radius: 6px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgb(var(--border-strong));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

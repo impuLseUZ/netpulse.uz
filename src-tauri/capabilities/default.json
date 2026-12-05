@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Базовые права главного окна. Собственные #[tauri::command] приложения разрешены без отдельных permission; плагины добавляются сюда явно и по минимуму.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

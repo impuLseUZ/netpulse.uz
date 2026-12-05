@@ -1,0 +1,54 @@
+[package]
+name = "netpulse"
+version = "2.0.0"
+description = "NetPulse — пульс вашей сети. Инструменты сетевой диагностики."
+authors = ["impuLseUZ"]
+license = "MIT"
+repository = "https://github.com/impuLseUZ/netpulse.uz"
+edition = "2021"
+rust-version = "1.88"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Проверка доступности raw/ICMP-сокетов (PlatformInfo.rawSocketsAvailable).
+socket2 = { version = "0.6", features = ["all"] }
+tokio = { version = "1.53.3", features = ["rt-multi-thread", "net", "time", "macros", "sync", "io-util", "process"] }
+hickory-resolver = { version = "0.25.2", features = ["system-config", "tokio"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "brotli", "deflate", "stream"] }
+rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
+webpki-roots = "1.0.12"
+x509-parser = "0.18.1"
+sha2 = "0.10.9"
+regex = "1.13.2"
+idna = "1.1.0"
+if-addrs = "0.15.0"
+futures-util = "0.3.34"
+surge-ping = "0.9"
+russh = { version = "0.66", default-features = false, features = ["ring", "rsa", "cipher-aes-ctr", "cipher-aes-gcm", "cipher-aes-cbc", "flate2", "hash-sha1", "kex-dh", "kex-ecdh", "key-ecdsa", "key-encryption", "key-rsa"] }
+russh-sftp = "4"
+keyring = "4"
+ssh-key = { version = "=0.7.0-rc.13", features = ["getrandom", "rsa", "ed25519", "encryption"] }
+aes-gcm = "0.10"
+getrandom = "0.3"
+base64 = "0.22"
+tauri-plugin-opener = "2"
+
+[profile.release]
+# Цель ТЗ — инсталлятор заметно меньше Electron-версии (~75 МБ).
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Globalization", "Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+tauri = { version = "2", features = ["test"] }

@@ -1,0 +1,417 @@
+//! Сквозные проверки стыка фронт ↔ бэкенд через mock-runtime Tauri.
+//!
+//! Каждая команда вызывается через настоящий IPC-слой с тем же JSON, который
+//! формирует мост `src/bridge/netpulse.ts` (`{ query: {...camelCase} }`), а события
+//! ловятся так же, как их получает `listen()` во фронте. Сеть — только 127.0.0.1.
+
+use std::sync::mpsc::{channel, Receiver};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+use tauri::ipc::{CallbackFn, InvokeBody};
+use tauri::test::{
+    get_ipc_response, mock_builder, mock_context, noop_assets, MockRuntime, INVOKE_KEY,
+};
+use tauri::webview::InvokeRequest;
+use tauri::{App, Listener, WebviewWindow, WebviewWindowBuilder};
+
+/// Уникальный каталог внутри `src-tauri/target/test-tmp` (никогда вне проекта).
+pub(crate) fn test_dir(tag: &str) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join("test-tmp")
+        .join(format!(
+            "{tag}-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ))
+}
+
+pub(crate) fn app() -> (App<MockRuntime>, WebviewWindow<MockRuntime>) {
+    app_in(&test_dir("ipc"))
+}
+
+pub(crate) fn app_in(dir: &std::path::Path) -> (App<MockRuntime>, WebviewWindow<MockRuntime>) {
+    let dir = dir.to_path_buf();
+    let app = crate::app_builder(mock_builder())
+        .build(mock_context(noop_assets()))
+        .expect("mock app");
+    crate::manage_storage(&app, &dir, crate::secrets::Secrets::fixed([42; 32]));
+    let webview = WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .expect("webview");
+    (app, webview)
+}
+
+pub(crate) fn invoke(
+    webview: &WebviewWindow<MockRuntime>,
+    cmd: &str,
+    body: Value,
+) -> Result<Value, Value> {
+    let url = if cfg!(windows) {
+        "http://tauri.localhost"
+    } else {
+        "tauri://localhost"
+    };
+    get_ipc_response(
+        webview,
+        InvokeRequest {
+            cmd: cmd.into(),
+            callback: CallbackFn(0),
+            error: CallbackFn(1),
+            url: url.parse().unwrap(),
+            body: InvokeBody::Json(body),
+            headers: Default::default(),
+            invoke_key: INVOKE_KEY.to_string(),
+        },
+    )
+    .map(|b| b.deserialize::<Value>().unwrap())
+}
+
+pub(crate) fn events(app: &App<MockRuntime>, name: &str) -> Receiver<Value> {
+    let (tx, rx) = channel();
+    app.listen_any(name, move |e| {
+        let _ = tx.send(serde_json::from_str::<Value>(e.payload()).unwrap());
+    });
+    rx
+}
+
+/// Ждёт событие, удовлетворяющее условию (или паникует по таймауту).
+pub(crate) fn wait_for(
+    rx: &Receiver<Value>,
+    within: Duration,
+    pred: impl Fn(&Value) -> bool,
+) -> Value {
+    let deadline = Instant::now() + within;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let ev = rx
+            .recv_timeout(left)
+            .expect("expected event did not arrive in time");
+        if pred(&ev) {
+            return ev;
+        }
+    }
+}
+
+fn local_listener() -> (std::net::TcpListener, u16) {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    (l, port)
+}
+
+#[test]
+fn app_and_settings_commands() {
+    let (_app, w) = app();
+    let info = invoke(&w, "app_get_platform_info", json!({})).unwrap();
+    assert!(
+        info["platform"].is_string()
+            && info["tauriVersion"].is_string()
+            && info["rawSocketsAvailable"].is_boolean()
+    );
+
+    let s = invoke(&w, "app_get_settings", json!({})).unwrap();
+    assert_eq!(s["concurrencyLimit"], 64);
+    let s = invoke(
+        &w,
+        "app_set_settings",
+        json!({ "patch": { "theme": "dark", "locale": "uz" } }),
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            s["theme"].as_str(),
+            s["locale"].as_str(),
+            s["concurrencyLimit"].as_u64()
+        ),
+        (Some("dark"), Some("uz"), Some(64))
+    );
+    assert_eq!(
+        invoke(&w, "app_get_settings", json!({})).unwrap()["theme"],
+        "dark"
+    );
+}
+
+#[test]
+fn errors_keep_ipc_error_shape() {
+    let (_app, w) = app();
+    // AppError → { code, message } — мост превращает его в { ok:false, error }.
+    let e = invoke(
+        &w,
+        "dns_lookup",
+        json!({ "query": { "host": "a.b", "type": "A", "server": "bad" } }),
+    )
+    .unwrap_err();
+    assert_eq!(e["code"], "E_INVALID_IP");
+    assert!(e["message"].is_string());
+    let e = invoke(
+        &w,
+        "scanner_start",
+        json!({ "query": { "sessionId": "scan-1", "range": "10.0.0.5-10.0.0.1" } }),
+    )
+    .unwrap_err();
+    assert_eq!(e["code"], "E_INVALID_RANGE");
+    // Ошибка формы запроса — строка от Tauri; мост приводит её к E_INTERNAL.
+    assert!(
+        invoke(&w, "dns_lookup", json!({ "query": { "type": "A" } }))
+            .unwrap_err()
+            .is_string()
+    );
+}
+
+#[test]
+fn ping_check_ports_and_subnet() {
+    let (_app, w) = app();
+    let (_l, port) = local_listener();
+    let r = invoke(
+        &w,
+        "ping_check_ports",
+        json!({ "query": { "host": "127.0.0.1", "ports": [port], "timeoutMs": 1000 } }),
+    )
+    .unwrap();
+    assert_eq!(r[0]["port"], port);
+    assert_eq!(r[0]["status"], "open");
+    let once = invoke(
+        &w,
+        "ping_once",
+        json!({ "query": { "host": "127.0.0.1", "timeoutMs": 1000 } }),
+    )
+    .unwrap();
+    assert_eq!(once["alive"], true);
+    assert!(once["raw"].is_string());
+    let subnet = invoke(&w, "scanner_detect_subnet", json!({})).unwrap();
+    assert!(subnet.is_null() || subnet["cidr"].is_string());
+}
+
+#[test]
+fn portscan_emits_host_and_done_progress() {
+    let (app, w) = app();
+    let hosts = events(&app, "portscan:host");
+    let progress = events(&app, "portscan:progress");
+    let (_l, port) = local_listener();
+    let q = json!({ "query": { "sessionId": "portscan-1", "host": "127.0.0.1", "preset": "custom",
+                               "customRange": port.to_string(), "timeoutMs": 1000, "grabBanner": false } });
+    invoke(&w, "portscan_start", q).unwrap();
+    let h = wait_for(&hosts, Duration::from_secs(5), |e| e["port"] == port);
+    assert_eq!(
+        (h["sessionId"].as_str(), h["status"].as_str()),
+        (Some("portscan-1"), Some("open"))
+    );
+    let done = wait_for(&progress, Duration::from_secs(5), |e| e["done"] == true);
+    assert_eq!(
+        (
+            done["scanned"].as_u64(),
+            done["total"].as_u64(),
+            done["openCount"].as_u64()
+        ),
+        (Some(1), Some(1), Some(1))
+    );
+}
+
+#[test]
+fn scanner_emits_host_and_method() {
+    let (app, w) = app();
+    let hosts = events(&app, "scanner:host");
+    let progress = events(&app, "scanner:progress");
+    let q = json!({ "query": { "sessionId": "scan-2", "range": "127.0.0.1", "timeoutMs": 1000, "resolveNames": false } });
+    invoke(&w, "scanner_start", q).unwrap();
+    let h = wait_for(&hosts, Duration::from_secs(5), |e| {
+        e["host"]["ip"] == "127.0.0.1"
+    });
+    assert_eq!(h["host"]["alive"], true);
+    let done = wait_for(&progress, Duration::from_secs(10), |e| e["done"] == true);
+    assert!(matches!(done["method"].as_str(), Some("raw" | "system")));
+    assert_eq!(done["found"], 1);
+}
+
+#[test]
+fn continuous_ping_ticks_until_stopped() {
+    let (app, w) = app();
+    let ticks = events(&app, "ping:tick");
+    invoke(&w, "ping_start_continuous", json!({ "query": { "sessionId": "ping-1", "host": "127.0.0.1", "intervalMs": 200, "timeoutMs": 1000 } })).unwrap();
+    let first = wait_for(&ticks, Duration::from_secs(5), |e| {
+        e["sessionId"] == "ping-1"
+    });
+    let second = wait_for(&ticks, Duration::from_secs(5), |e| {
+        e["sessionId"] == "ping-1"
+    });
+    assert_eq!(
+        (first["seq"].as_u64(), second["seq"].as_u64()),
+        (Some(1), Some(2))
+    );
+    assert_eq!(first["alive"], true);
+    invoke(
+        &w,
+        "ping_stop_continuous",
+        json!({ "query": { "sessionId": "ping-1" } }),
+    )
+    .unwrap();
+    // После stop новых тиков нет (допускаем один, уже летевший в момент остановки).
+    std::thread::sleep(Duration::from_millis(1500));
+    let late: Vec<Value> = ticks.try_iter().collect();
+    assert!(late.len() <= 1, "ticks after stop: {late:?}");
+}
+
+#[test]
+fn tracer_route_and_samples_until_stopped() {
+    let (app, w) = app();
+    let routes = events(&app, "tracer:route");
+    let samples = events(&app, "tracer:sample");
+    let q = json!({ "query": { "sessionId": "trace-1", "target": "127.0.0.1", "maxHops": 3, "intervalMs": 300,
+                               "timeoutMs": 500, "resolveNames": false } });
+    invoke(&w, "tracer_start", q).unwrap();
+    let r = wait_for(&routes, Duration::from_secs(10), |e| {
+        e["sessionId"] == "trace-1"
+    });
+    assert_eq!(r["target"], "127.0.0.1");
+    assert!(matches!(r["method"].as_str(), Some("raw" | "system")));
+    assert_eq!(
+        r["hops"].as_array().unwrap().last().unwrap()["ip"],
+        "127.0.0.1"
+    );
+    let s = wait_for(&samples, Duration::from_secs(10), |e| {
+        e["sessionId"] == "trace-1"
+    });
+    assert!(s["hop"].is_u64());
+    let updated = wait_for(&routes, Duration::from_secs(10), |e| {
+        e["hops"][0]["sent"].as_u64() >= Some(1)
+    });
+    assert_eq!(updated["monitoring"], true);
+    invoke(
+        &w,
+        "tracer_stop",
+        json!({ "query": { "sessionId": "trace-1" } }),
+    )
+    .unwrap();
+}
+
+#[test]
+fn local_ports_list_shape() {
+    let (_app, w) = app();
+    let (_l, port) = local_listener();
+    let list = invoke(&w, "localports_list", json!({})).unwrap();
+    let mine = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["port"] == port && e["protocol"] == "TCP");
+    assert!(mine.is_some(), "own listener {port} not found");
+    assert!(mine.unwrap()["pid"].is_u64());
+}
+
+#[test]
+fn subdomains_emits_done_progress() {
+    let (app, w) = app();
+    let progress = events(&app, "subdomains:progress");
+    // Оба источника выключены: без сети проверяем только контракт команды и события.
+    let q = json!({ "query": { "sessionId": "subdomains-1", "domain": "https://Example.com/x", "useCrtSh": false, "useBruteforce": false } });
+    invoke(&w, "subdomains_start", q).unwrap();
+    let done = wait_for(&progress, Duration::from_secs(5), |e| e["done"] == true);
+    assert_eq!(
+        (
+            done["sessionId"].as_str(),
+            done["phase"].as_str(),
+            done["found"].as_u64()
+        ),
+        (Some("subdomains-1"), Some("done"), Some(0))
+    );
+    invoke(
+        &w,
+        "subdomains_cancel",
+        json!({ "query": { "sessionId": "subdomains-1" } }),
+    )
+    .unwrap();
+    let e = invoke(&w, "subdomains_start", json!({ "query": { "sessionId": "s", "domain": "  ", "useCrtSh": true, "useBruteforce": true } })).unwrap_err();
+    assert_eq!(e["code"], "E_INVALID_INPUT");
+}
+
+/// Мини-HTTP-сервер: на каждый запрос отвечает `(status, body)` из очереди.
+fn fake_http(responses: Vec<(u16, String)>) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener =
+        tauri::async_runtime::block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+    let addr = listener.local_addr().unwrap();
+    tauri::async_runtime::spawn(async move {
+        for (code, body) in responses {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let resp = format!(
+                "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+    format!("http://{addr}/repos/x/y/releases/latest")
+}
+
+#[test]
+fn updater_check_states_and_open_releases() {
+    use std::sync::{Arc, Mutex};
+    use tauri::Manager;
+
+    let (app, w) = app();
+    let url = fake_http(vec![
+        (200, json!({ "tag_name": "v99.0.0", "name": "Big", "body": "notes", "published_at": "2026-12-01" }).to_string()),
+        (200, json!({ "tag_name": "v0.0.1" }).to_string()),
+        (403, "{}".into()),
+    ]);
+    let opened: Arc<Mutex<Vec<String>>> = Arc::default();
+    let rec = opened.clone();
+    app.manage(crate::commands::updater::UpdaterState::new(
+        url,
+        Box::new(move |u| {
+            rec.lock().unwrap().push(u.to_string());
+            Ok(())
+        }),
+    ));
+    let states = events(&app, "updater:state");
+
+    assert_eq!(
+        invoke(&w, "updater_get_state", json!({})).unwrap(),
+        json!({ "status": "idle" })
+    );
+
+    invoke(&w, "updater_check", json!({})).unwrap();
+    wait_for(&states, Duration::from_secs(5), |e| {
+        e["status"] == "checking"
+    });
+    let avail = wait_for(&states, Duration::from_secs(5), |e| {
+        e["status"] == "available"
+    });
+    assert_eq!(
+        (
+            avail["info"]["version"].as_str(),
+            avail["info"]["releaseNotes"].as_str()
+        ),
+        (Some("99.0.0"), Some("notes"))
+    );
+    assert_eq!(
+        avail["info"]["downloadUrl"],
+        "https://github.com/impuLseUZ/netpulse.uz/releases/latest"
+    );
+    assert_eq!(
+        invoke(&w, "updater_get_state", json!({})).unwrap()["status"],
+        "available"
+    );
+
+    invoke(&w, "updater_check", json!({})).unwrap();
+    wait_for(&states, Duration::from_secs(5), |e| {
+        e["status"] == "not-available"
+    });
+
+    invoke(&w, "updater_check", json!({})).unwrap();
+    let err = wait_for(&states, Duration::from_secs(5), |e| e["status"] == "error");
+    assert_eq!(err["error"], "GitHub API: 403");
+
+    invoke(&w, "updater_open_releases", json!({})).unwrap();
+    assert_eq!(
+        *opened.lock().unwrap(),
+        vec!["https://github.com/impuLseUZ/netpulse.uz/releases/latest".to_string()]
+    );
+}
