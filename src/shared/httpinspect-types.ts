@@ -15,12 +15,18 @@ export interface HttpRequestQuery {
   body?: string
   timeoutMs?: number
   followRedirects: boolean
+  /** Идентификатор для отмены (`httpinspect.cancel`). */
+  requestId?: string
+  /** Не проверять TLS-сертификат (самоподписанные внутренние сервисы). */
+  insecure?: boolean
 }
 
 export interface RedirectHop {
   url: string
   status: number
   location: string
+  /** Длительность шага до получения заголовков, мс. */
+  timeMs: number
 }
 
 export interface SecurityHeaderCheck {
@@ -44,4 +50,10 @@ export interface HttpResponseResult {
   securityHeaders: SecurityHeaderCheck[]
   /** Заполнено, если тело похоже на JSON и успешно распарсилось (для pretty-print). */
   isJson: boolean
+  /** "HTTP/1.1", "HTTP/2"… */
+  httpVersion: string
+  /** IP:порт сервера, ответившего последним. */
+  remoteAddr?: string
+  /** От начала запроса до заголовков финального ответа (с редиректами), мс. */
+  ttfbMs: number
 }

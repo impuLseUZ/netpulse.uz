@@ -69,7 +69,7 @@ export function App(): JSX.Element {
         {/* SSH-клиент сам управляет прокруткой внутри своих панелей (h-full,
             overflow-hidden на корне) — если дать ещё и overflow-y-auto тут,
             любой субпиксельный оверфлоу создаёт лишний скроллбар поверх всего окна. */}
-        <main className={`flex-1 bg-bg ${active === 'ssh' ? 'overflow-hidden' : 'overflow-y-auto'}`}>
+        <main className={`flex-1 bg-bg ${active === 'ssh' || active === 'httpinspect' ? 'overflow-hidden' : 'overflow-y-auto'}`}>
           {renderContent()}
         </main>
       </div>

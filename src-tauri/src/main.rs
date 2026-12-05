@@ -37,6 +37,8 @@ pub fn app_builder<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         .manage(sessions::TaskRegistry::default())
         // Активные SFTP-передачи (отмена по transferId).
         .manage(commands::sftp::TransfersState::default())
+        // HTTP-инспектор: запросы в полёте (отмена по requestId).
+        .manage(commands::httpinspect::HttpInspectState::default())
         .invoke_handler(tauri::generate_handler![
             commands::app::app_get_platform_info,
             commands::settings::app_get_settings,
@@ -45,6 +47,7 @@ pub fn app_builder<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             commands::whois::dns_whois,
             commands::ssl::dns_ssl,
             commands::httpinspect::httpinspect_send,
+            commands::httpinspect::httpinspect_cancel,
             commands::subdomains::subdomains_start,
             commands::subdomains::subdomains_cancel,
             commands::netinfo::netinfo_get_addresses,

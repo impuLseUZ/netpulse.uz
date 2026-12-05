@@ -236,7 +236,9 @@ export const netpulse = {
 
   httpinspect: {
     send: (query: HttpRequestQuery): Promise<IpcResult<HttpResponseResult>> =>
-      call('httpinspect_send', { query })
+      call('httpinspect_send', { query }),
+    /** Новое для Tauri-версии: отменить запрос в полёте; `false` — он уже завершился. */
+    cancel: (requestId: string): Promise<IpcResult<boolean>> => call('httpinspect_cancel', { query: { requestId } })
   }
 }
 

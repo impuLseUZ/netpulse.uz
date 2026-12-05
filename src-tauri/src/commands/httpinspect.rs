@@ -4,13 +4,20 @@
 //! показать всю цепочку хопов. Метод, заголовки и тело одинаковы на всех хопах —
 //! как в исходнике. Общий таймаут покрывает все хопы и чтение тела.
 //!
+//! Сверх исходника: отмена запроса по `requestId`, режим «не проверять сертификат»
+//! (внутренние сервисы с самоподписанным TLS), версия HTTP, IP сервера, время до
+//! первого байта и время каждого шага редиректа.
+//!
 //! Отличие транспорта: reqwest при распаковке gzip/br/deflate убирает из ответа
 //! `content-encoding`/`content-length` (Node fetch их оставлял). На security-заголовки
 //! и тело это не влияет; `sizeBytes` — размер распакованного тела, как и раньше.
 
-use std::collections::BTreeMap;
-use std::sync::OnceLock;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+use tauri::State;
+use tokio::sync::Notify;
 
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, LOCATION};
 use reqwest::{redirect, Method, Url};
@@ -66,13 +73,27 @@ pub struct HttpRequestQuery {
     pub body: Option<String>,
     pub timeout_ms: Option<u64>,
     pub follow_redirects: bool,
+    /// Идентификатор для отмены (`httpinspect_cancel`).
+    pub request_id: Option<String>,
+    /// Не проверять TLS-сертификат (самоподписанные внутренние сервисы).
+    #[serde(default)]
+    pub insecure: bool,
+}
+
+/// Запросы в полёте: requestId → сигнал отмены.
+#[derive(Default)]
+pub struct HttpInspectState {
+    pending: Mutex<HashMap<String, Arc<Notify>>>,
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RedirectHop {
     pub url: String,
     pub status: u16,
     pub location: String,
+    /// Длительность этого шага (до получения заголовков), мс.
+    pub time_ms: u64,
 }
 
 #[derive(Debug, Serialize)]
@@ -99,17 +120,43 @@ pub struct HttpResponseResult {
     pub redirect_chain: Vec<RedirectHop>,
     pub security_headers: Vec<SecurityHeaderCheck>,
     pub is_json: bool,
+    /// "HTTP/1.1", "HTTP/2"…
+    pub http_version: String,
+    /// IP:порт сервера, ответившего последним.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_addr: Option<String>,
+    /// От начала запроса до заголовков финального ответа (вкл. редиректы), мс.
+    pub ttfb_ms: u64,
 }
 
-fn client() -> &'static reqwest::Client {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
+fn client(insecure: bool) -> &'static reqwest::Client {
+    static STRICT: OnceLock<reqwest::Client> = OnceLock::new();
+    static INSECURE: OnceLock<reqwest::Client> = OnceLock::new();
+    let build = |accept_invalid: bool| {
         reqwest::Client::builder()
             .redirect(redirect::Policy::none())
             .user_agent(USER_AGENT)
+            .danger_accept_invalid_certs(accept_invalid)
             .build()
             .expect("HTTP client must build with static config")
-    })
+    };
+    if insecure {
+        INSECURE.get_or_init(|| build(true))
+    } else {
+        STRICT.get_or_init(|| build(false))
+    }
+}
+
+fn version_label(v: reqwest::Version) -> String {
+    match v {
+        reqwest::Version::HTTP_09 => "HTTP/0.9",
+        reqwest::Version::HTTP_10 => "HTTP/1.0",
+        reqwest::Version::HTTP_11 => "HTTP/1.1",
+        reqwest::Version::HTTP_2 => "HTTP/2",
+        reqwest::Version::HTTP_3 => "HTTP/3",
+        _ => "HTTP",
+    }
+    .to_string()
 }
 
 fn normalize_url(raw: &str) -> AppResult<Url> {
@@ -228,7 +275,8 @@ async fn run(q: HttpRequestQuery, start: Instant) -> AppResult<HttpResponseResul
     let mut hop = 0usize;
 
     let mut res = loop {
-        let mut req = client()
+        let hop_start = Instant::now();
+        let mut req = client(q.insecure)
             .request(method.clone(), current.clone())
             .headers(headers.clone());
         if let Some(b) = &body {
@@ -256,12 +304,16 @@ async fn run(q: HttpRequestQuery, start: Instant) -> AppResult<HttpResponseResul
             url: current.to_string(),
             status,
             location: next.to_string(),
+            time_ms: elapsed_ms(hop_start),
         });
         current = next;
         hop += 1;
     };
 
+    let ttfb_ms = elapsed_ms(start);
     let status = res.status();
+    let http_version = version_label(res.version());
+    let remote_addr = res.remote_addr().map(|a| a.to_string());
     let headers = headers_to_array(res.headers());
 
     let mut kept: Vec<u8> = Vec::new();
@@ -288,16 +340,62 @@ async fn run(q: HttpRequestQuery, start: Instant) -> AppResult<HttpResponseResul
         elapsed_ms: elapsed_ms(start),
         final_url: current.to_string(),
         redirect_chain: chain,
+        http_version,
+        remote_addr,
+        ttfb_ms,
     })
 }
 
-#[tauri::command]
-pub async fn httpinspect_send(query: HttpRequestQuery) -> AppResult<HttpResponseResult> {
+/// Выполнить запрос с общим таймаутом (все хопы и чтение тела).
+pub async fn execute(query: HttpRequestQuery) -> AppResult<HttpResponseResult> {
     let start = Instant::now();
     let limit = Duration::from_millis(query.timeout_ms.unwrap_or(TIMEOUT_MS_DEFAULT));
     tokio::time::timeout(limit, run(query, start))
         .await
         .map_err(|_| AppError::new("E_TIMEOUT", "Таймаут запроса"))?
+}
+
+#[tauri::command]
+pub async fn httpinspect_send(
+    state: State<'_, HttpInspectState>,
+    query: HttpRequestQuery,
+) -> AppResult<HttpResponseResult> {
+    let id = query.request_id.clone();
+    let cancel = Arc::new(Notify::new());
+    if let (Some(id), Ok(mut m)) = (&id, state.pending.lock()) {
+        m.insert(id.clone(), cancel.clone());
+    }
+    let result = tokio::select! {
+        r = execute(query) => r,
+        _ = cancel.notified() => Err(AppError::new("E_CANCELLED", "Запрос отменён")),
+    };
+    if let (Some(id), Ok(mut m)) = (&id, state.pending.lock()) {
+        m.remove(id);
+    }
+    result
+}
+
+/// Отменить запрос в полёте. `false` — такого уже нет (завершился).
+#[tauri::command]
+pub fn httpinspect_cancel(state: State<'_, HttpInspectState>, query: CancelQuery) -> bool {
+    match state
+        .pending
+        .lock()
+        .ok()
+        .and_then(|m| m.get(&query.request_id).cloned())
+    {
+        Some(n) => {
+            n.notify_one();
+            true
+        }
+        None => false,
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelQuery {
+    pub request_id: String,
 }
 
 #[cfg(test)]

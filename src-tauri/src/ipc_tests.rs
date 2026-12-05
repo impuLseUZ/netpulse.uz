@@ -415,3 +415,116 @@ fn updater_check_states_and_open_releases() {
         vec!["https://github.com/impuLseUZ/netpulse.uz/releases/latest".to_string()]
     );
 }
+
+/// Сырой HTTP-сервер для тестов инспектора: на каждое соединение — ответ из списка
+/// (`None` — принять соединение и молчать, чтобы проверить отмену).
+fn raw_http(responses: Vec<Option<String>>) -> u16 {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener =
+        tauri::async_runtime::block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tauri::async_runtime::spawn(async move {
+        for resp in responses {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            match resp {
+                Some(r) => {
+                    let _ = sock.write_all(r.as_bytes()).await;
+                }
+                None => {
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                }
+            }
+        }
+    });
+    port
+}
+
+#[test]
+fn httpinspect_redirect_timing_version_remote_addr() {
+    let (_app, w) = app();
+    let port = raw_http(vec![
+        Some(
+            "HTTP/1.1 302 Found
+Location: /final
+Content-Length: 0
+Connection: close
+
+"
+            .into(),
+        ),
+        Some(
+            "HTTP/1.1 200 OK
+Content-Type: application/json
+Set-Cookie: sid=1; HttpOnly
+Content-Length: 11
+Connection: close
+
+{\"ok\":true}"
+                .into(),
+        ),
+    ]);
+    let q = json!({ "query": { "url": format!("http://127.0.0.1:{port}/start"), "method": "GET", "headers": [],
+                               "followRedirects": true, "requestId": "r1" } });
+    let r = invoke(&w, "httpinspect_send", q).unwrap();
+    assert_eq!(r["status"], 200);
+    assert_eq!(r["httpVersion"], "HTTP/1.1");
+    assert_eq!(r["remoteAddr"], format!("127.0.0.1:{port}"));
+    assert_eq!(r["isJson"], true);
+    assert_eq!(r["redirectChain"][0]["status"], 302);
+    assert!(r["redirectChain"][0]["timeMs"].is_u64());
+    assert!(r["ttfbMs"].as_u64().unwrap() <= r["elapsedMs"].as_u64().unwrap());
+    assert!(r["headers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|h| h["key"] == "set-cookie"));
+}
+
+#[test]
+fn httpinspect_cancel_in_flight_request() {
+    let (_app, w) = app();
+    let port = raw_http(vec![None]);
+    let w2 = w.clone();
+    let started = Instant::now();
+    let worker = std::thread::spawn(move || {
+        invoke(
+            &w2,
+            "httpinspect_send",
+            json!({ "query": { "url": format!("http://127.0.0.1:{port}/slow"),
+            "method": "GET", "headers": [], "followRedirects": true, "requestId": "slow-1", "timeoutMs": 20000 } }),
+        )
+    });
+    // Ждём, пока запрос зарегистрируется, и отменяем.
+    let mut cancelled = false;
+    for _ in 0..50 {
+        std::thread::sleep(Duration::from_millis(50));
+        if invoke(
+            &w,
+            "httpinspect_cancel",
+            json!({ "query": { "requestId": "slow-1" } }),
+        )
+        .unwrap()
+            == true
+        {
+            cancelled = true;
+            break;
+        }
+    }
+    assert!(cancelled);
+    let err = worker.join().unwrap().unwrap_err();
+    assert_eq!(err["code"], "E_CANCELLED");
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(
+        invoke(
+            &w,
+            "httpinspect_cancel",
+            json!({ "query": { "requestId": "slow-1" } })
+        )
+        .unwrap(),
+        false
+    );
+}

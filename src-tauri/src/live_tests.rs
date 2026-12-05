@@ -117,7 +117,7 @@ fn http_redirect_chain_and_security_headers() {
             "url": "http://github.com", "method": "GET", "headers": [], "followRedirects": true
         }))
         .unwrap();
-        let r = json(&httpinspect::httpinspect_send(q).await.unwrap());
+        let r = json(&httpinspect::execute(q).await.unwrap());
         println!(
             "status={} final={} chain={}",
             r["status"], r["finalUrl"], r["redirectChain"]
@@ -136,7 +136,7 @@ fn http_redirect_chain_and_security_headers() {
             "url": "http://github.com", "method": "GET", "headers": [], "followRedirects": false
         }))
         .unwrap();
-        let r = json(&httpinspect::httpinspect_send(q).await.unwrap());
+        let r = json(&httpinspect::execute(q).await.unwrap());
         assert_eq!(
             (
                 r["status"].clone(),
@@ -267,5 +267,29 @@ fn updater_real_github_api() {
             crate::commands::updater::state_from_release(&body, "1.0.3").status
         );
         assert_eq!(s.status, crate::commands::updater::UpdateStatus::Available);
+    });
+}
+
+#[test]
+#[ignore]
+fn http_insecure_mode_reads_self_signed() {
+    rt().block_on(async {
+        let mk = |insecure: bool| -> httpinspect::HttpRequestQuery {
+            serde_json::from_value(serde_json::json!({
+                "url": "https://self-signed.badssl.com/", "method": "GET", "headers": [],
+                "followRedirects": true, "insecure": insecure, "timeoutMs": 15000
+            }))
+            .unwrap()
+        };
+        assert!(
+            httpinspect::execute(mk(false)).await.is_err(),
+            "strict mode must reject self-signed"
+        );
+        let r = json(&httpinspect::execute(mk(true)).await.unwrap());
+        println!(
+            "insecure: status={} version={} remote={}",
+            r["status"], r["httpVersion"], r["remoteAddr"]
+        );
+        assert_eq!(r["status"], 200);
     });
 }
