@@ -16,7 +16,7 @@ import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPoi
 import { useTranslation } from 'react-i18next'
 import { AlertCircle, FilePlus2, Import, Layers, Loader2, Save, Send, Settings2, Square, Terminal, Webhook, X } from 'lucide-react'
 import type { HttpMethod } from '@shared/httpinspect-types'
-import { Button, Modal } from '@/components/ui'
+import { Button, Modal, Select } from '@/components/ui'
 import { cn } from '@/lib/cn'
 import { activeEnv, missingVars, useHttpInspectStore } from '@/store/httpinspect'
 import { emptyDraft, METHOD_COLOR, METHODS } from '@/components/http/model'
@@ -233,19 +233,18 @@ export function HttpInspectorPage(): JSX.Element {
           <div className="ml-auto flex items-center gap-1 shrink-0">
             <div className="flex items-center h-8 rounded-control border border-border bg-surface-2 mr-1">
               <Layers size={13} className="ml-2 text-muted" />
-              <select
-                value={doc.activeEnvironment ?? ''}
-                onChange={(e) => void setActiveEnv(e.target.value || undefined)}
+              <Select
+                size="sm"
+                variant="bare"
                 aria-label={t('httpinspect.env.select')}
-                className="h-full pl-1.5 pr-1 bg-transparent text-xs outline-none cursor-pointer max-w-[140px]"
-              >
-                <option value="">{t('httpinspect.env.noEnv')}</option>
-                {doc.environments.map((e) => (
-                  <option key={e.id} value={e.id}>
-                    {e.name}
-                  </option>
-                ))}
-              </select>
+                value={doc.activeEnvironment ?? ''}
+                onChange={(v) => void setActiveEnv(v || undefined)}
+                className="max-w-[160px]"
+                options={[
+                  { value: '', label: t('httpinspect.env.noEnv') },
+                  ...doc.environments.map((e) => ({ value: e.id, label: e.name }))
+                ]}
+              />
               <button
                 onClick={() => setEnvOpen(true)}
                 className="h-full px-1.5 border-l border-border text-muted hover:text-fg"
@@ -283,21 +282,16 @@ export function HttpInspectorPage(): JSX.Element {
         {/* ── Адресная строка ── */}
         <div className="px-4 pt-3 pb-2 shrink-0">
           <div className="flex items-stretch h-10 rounded-control border border-border bg-surface-2 focus-within:border-accent focus-within:shadow-focus-ring transition-colors">
-            <select
-              value={draft.method}
-              onChange={(e) => setDraft({ method: e.target.value as HttpMethod })}
+            <Select<HttpMethod>
+              size="sm"
+              variant="bare"
+              mono
               aria-label={t('httpinspect.method')}
-              className={cn(
-                'pl-3 pr-1 bg-transparent text-xs font-mono font-semibold outline-none cursor-pointer border-r border-border rounded-l-control',
-                METHOD_COLOR[draft.method]
-              )}
-            >
-              {METHODS.map((m) => (
-                <option key={m} value={m} className="text-fg bg-surface">
-                  {m}
-                </option>
-              ))}
-            </select>
+              value={draft.method}
+              onChange={(m) => setDraft({ method: m })}
+              className={cn('pl-3 pr-2 font-semibold border-r border-border rounded-l-control', METHOD_COLOR[draft.method])}
+              options={METHODS.map((m) => ({ value: m, label: m, className: cn('font-semibold', METHOD_COLOR[m]) }))}
+            />
             <input
               ref={urlRef}
               value={draft.url}
@@ -511,18 +505,15 @@ export function HttpInspectorPage(): JSX.Element {
           </label>
           <label className="block">
             <span className="text-[11px] text-muted mb-1 block">{t('httpinspect.col.collection')}</span>
-            <select
+            <Select
+              aria-label={t('httpinspect.col.collection')}
               value={saveCol}
-              onChange={(e) => setSaveCol(e.target.value)}
-              className="w-full h-9 px-2 rounded-control bg-surface-2 border border-border text-sm outline-none focus:border-accent"
-            >
-              {doc.collections.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-              <option value="__new">+ {t('httpinspect.col.newCollection')}</option>
-            </select>
+              onChange={setSaveCol}
+              options={[
+                ...doc.collections.map((c) => ({ value: c.id, label: c.name })),
+                { value: '__new', label: `+ ${t('httpinspect.col.newCollection')}` }
+              ]}
+            />
           </label>
           <p className="text-[11px] text-muted">{t('httpinspect.col.secretsNote')}</p>
           {saveError && <p className="text-xs text-danger">{saveError}</p>}

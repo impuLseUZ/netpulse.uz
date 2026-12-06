@@ -6,7 +6,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Check, Pencil, Power, Plus, Trash2 } from 'lucide-react'
 import type { WolDevice } from '@shared/wol-types'
-import { Button, Input, Modal } from '@/components/ui'
+import { Button, Input, Modal, Select } from '@/components/ui'
 import { cn } from '@/lib/cn'
 
 const emptyDevice = (p?: Partial<WolDevice>): WolDevice => ({ id: '', name: '', mac: '', port: 9, ...p })
@@ -104,14 +104,17 @@ export function WolPanel({
             </label>
             <label className="block">
               <span className="text-[11px] text-muted mb-1 block">{t('wol.port')}</span>
-              <select
+              <Select
+                size="sm"
+                mono
+                aria-label={t('wol.port')}
                 value={editing.port}
-                onChange={(e) => setEditing({ ...editing, port: Number(e.target.value) })}
-                className="w-full h-8 px-2 rounded-control bg-surface-2 border border-border text-xs font-mono outline-none focus:border-accent"
-              >
-                <option value={9}>9</option>
-                <option value={7}>7</option>
-              </select>
+                onChange={(v) => setEditing({ ...editing, port: v })}
+                options={[
+                  { value: 9, label: '9' },
+                  { value: 7, label: '7' }
+                ]}
+              />
             </label>
           </div>
           <p className="text-[10px] text-muted">{t('wol.broadcastHint')}</p>

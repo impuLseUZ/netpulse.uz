@@ -27,22 +27,34 @@ export function Modal({
 }): JSX.Element | null {
   const panelRef = useRef<HTMLDivElement>(null)
   const previouslyFocused = useRef<HTMLElement | null>(null)
+  // onClose обычно передают стрелкой, она новая на каждом рендере. Если держать её
+  // в зависимостях эффекта, он перезапускается при каждом изменении формы и уводит
+  // фокус из поля ввода на первую кнопку окна.
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
 
   useEffect(() => {
     if (!open) return
     previouslyFocused.current = document.activeElement as HTMLElement
     const panel = panelRef.current
-    const focusable = panel?.querySelectorAll<HTMLElement>(
-      'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
-    )
-    focusable?.[0]?.focus()
+    const focusables = (): HTMLElement[] =>
+      Array.from(
+        panel?.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])'
+        ) ?? []
+      )
+    // Поле с autoFocus уже получило фокус — не перебиваем его кнопкой «Закрыть».
+    if (!panel?.contains(document.activeElement)) focusables()[0]?.focus()
 
     const onKeyDown = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') {
-        onClose()
+        // Вложенный элемент (например, открытый выпадающий список) уже обработал Escape.
+        if (!e.defaultPrevented) onCloseRef.current()
         return
       }
-      if (e.key !== 'Tab' || !focusable || focusable.length === 0) return
+      if (e.key !== 'Tab') return
+      const focusable = focusables()
+      if (focusable.length === 0) return
       const first = focusable[0]
       const last = focusable[focusable.length - 1]
       if (e.shiftKey && document.activeElement === first) {
@@ -58,7 +70,7 @@ export function Modal({
       document.removeEventListener('keydown', onKeyDown)
       previouslyFocused.current?.focus()
     }
-  }, [open, onClose])
+  }, [open])
 
   if (!open) return null
 

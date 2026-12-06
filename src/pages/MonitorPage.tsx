@@ -6,7 +6,7 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Activity, Bell, BellOff, Plus } from 'lucide-react'
 import type { MonitorKind, MonitorTarget } from '@shared/monitor-types'
-import { Button, Input, Modal, Pill, PillGroup } from '@/components/ui'
+import { Button, Input, Modal, Pill, PillGroup, Select } from '@/components/ui'
 import { cn } from '@/lib/cn'
 import { useMonitorStore } from '@/store/monitor'
 import { MonitorCard } from '@/components/monitor/MonitorCard'
@@ -185,31 +185,23 @@ export function MonitorPage(): JSX.Element {
             <div className="grid grid-cols-2 gap-2">
               <label className="block">
                 <span className="text-[11px] text-muted mb-1 block">{t('monitor.f.interval')}</span>
-                <select
+                <Select
+                  size="sm"
+                  aria-label={t('monitor.f.interval')}
                   value={editing.intervalSec}
-                  onChange={(e) => setEditing({ ...editing, intervalSec: Number(e.target.value) })}
-                  className="w-full h-8 px-2 rounded-control bg-surface-2 border border-border text-xs outline-none focus:border-accent"
-                >
-                  {INTERVALS.map((s) => (
-                    <option key={s} value={s}>
-                      {intervalLabel(s)}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(v) => setEditing({ ...editing, intervalSec: v })}
+                  options={INTERVALS.map((s) => ({ value: s, label: intervalLabel(s) }))}
+                />
               </label>
               <label className="block">
                 <span className="text-[11px] text-muted mb-1 block">{t('monitor.f.timeout')}</span>
-                <select
+                <Select
+                  size="sm"
+                  aria-label={t('monitor.f.timeout')}
                   value={editing.timeoutMs}
-                  onChange={(e) => setEditing({ ...editing, timeoutMs: Number(e.target.value) })}
-                  className="w-full h-8 px-2 rounded-control bg-surface-2 border border-border text-xs outline-none focus:border-accent"
-                >
-                  {[2000, 5000, 10000, 20000].map((ms) => (
-                    <option key={ms} value={ms}>
-                      {t('monitor.dur.s', { n: ms / 1000 })}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(v) => setEditing({ ...editing, timeoutMs: v })}
+                  options={[2000, 5000, 10000, 20000].map((ms) => ({ value: ms, label: t('monitor.dur.s', { n: ms / 1000 }) }))}
+                />
               </label>
             </div>
             <p className="text-[11px] text-muted">{t('monitor.f.thresholdHint')}</p>

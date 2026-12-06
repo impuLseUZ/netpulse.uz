@@ -17,7 +17,7 @@ import {
   Trash2
 } from 'lucide-react'
 import type { SshProfilePublic, TunnelKind, TunnelSpec, TunnelStatus } from '@shared/ssh-types'
-import { Badge, Button, CopyButton, Input, Modal, Pill, PillGroup, Toggle } from '@/components/ui'
+import { Badge, Button, CopyButton, Input, Modal, Pill, PillGroup, Select, Toggle } from '@/components/ui'
 import { cn } from '@/lib/cn'
 import { formatSize } from '@/components/sftp/format'
 import { useSshStore } from '@/store/ssh'
@@ -436,14 +436,16 @@ function TunnelForm({ spec, onChange }: { spec: TunnelSpec; onChange: (s: Tunnel
 
       <div className="grid grid-cols-[1fr_110px] gap-2">
         <Field label={spec.kind === 'remote' ? t('tunnels.f.bindRemote') : t('tunnels.f.bindLocal')}>
-          <select
+          <Select
+            size="sm"
+            mono
             value={spec.bindHost}
-            onChange={(e) => set({ bindHost: e.target.value })}
-            className="w-full h-8 px-2 rounded-control bg-surface-2 border border-border text-xs font-mono outline-none focus:border-accent"
-          >
-            <option value="127.0.0.1">127.0.0.1 — {t('tunnels.f.onlyThis')}</option>
-            <option value="0.0.0.0">0.0.0.0 — {t('tunnels.f.allIfaces')}</option>
-          </select>
+            onChange={(v) => set({ bindHost: v })}
+            options={[
+              { value: '127.0.0.1', label: `127.0.0.1 — ${t('tunnels.f.onlyThis')}` },
+              { value: '0.0.0.0', label: `0.0.0.0 — ${t('tunnels.f.allIfaces')}` }
+            ]}
+          />
         </Field>
         <Field label={t('tunnels.f.port')}>
           <Input value={spec.bindPort || ''} onChange={(e) => set({ bindPort: port(e.target.value) })} placeholder={t('tunnels.auto')} className="h-8 text-xs" />
