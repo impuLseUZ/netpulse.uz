@@ -22,16 +22,8 @@ import {
   TR,
   TD
 } from '@/components/ui'
+import { download, fileSafe } from '@/lib/export'
 
-function download(filename: string, content: string, mime: string): void {
-  const blob = new Blob([content], { type: mime })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = filename
-  a.click()
-  URL.revokeObjectURL(url)
-}
 
 const PRESETS: PortScanPreset[] = ['top', 'wellKnown', 'full', 'custom']
 
@@ -51,7 +43,7 @@ export function PortScannerPage(): JSX.Element {
   const canStart = host.trim().length > 0 && (preset !== 'custom' || customRange.trim().length > 0) && !running
 
   const exportJson = (): void => {
-    download(`netpulse-portscan-${host}.json`, JSON.stringify(list, null, 2), 'application/json')
+    void download(`netpulse-portscan-${fileSafe(host)}.json`, JSON.stringify(list, null, 2), 'application/json')
   }
   const exportCsv = (): void => {
     const escape = (v: string): string => (/[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v)
@@ -61,7 +53,7 @@ export function PortScannerPage(): JSX.Element {
         .map((c) => escape(c))
         .join(',')
     )
-    download(`netpulse-portscan-${host}.csv`, [header.join(','), ...rows].join('\n'), 'text/csv')
+    void download(`netpulse-portscan-${fileSafe(host)}.csv`, [header.join(','), ...rows].join('\n'), 'text/csv')
   }
 
   return (

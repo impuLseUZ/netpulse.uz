@@ -25,6 +25,7 @@ use russh_sftp::client::SftpSession;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
+use super::tunnels::{self, SessionTunnels, TunnelSpec};
 use crate::error::{AppError, AppResult};
 use crate::secrets::Secrets;
 use crate::store::JsonStore;
@@ -87,6 +88,9 @@ struct StoredProfile {
     /// ОС сервера (`ubuntu`, `debian`, `macos`…) — определяется после подключения.
     #[serde(skip_serializing_if = "Option::is_none")]
     os_id: Option<String>,
+    /// Сохранённые SSH-туннели профиля (`tunnels.rs`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tunnels: Vec<TunnelSpec>,
 }
 
 /// То, что видит фронт (`SshProfilePublic`).
@@ -106,6 +110,7 @@ pub struct SshProfilePublic {
     pub has_password: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub os_id: Option<String>,
+    pub tunnels: Vec<TunnelSpec>,
 }
 
 impl StoredProfile {
@@ -121,6 +126,7 @@ impl StoredProfile {
             last_connected_at: self.last_connected_at,
             has_password: self.password_enc.is_some() || self.private_key_enc.is_some(),
             os_id: self.os_id.clone(),
+            tunnels: self.tunnels.clone(),
         }
     }
 }
@@ -133,6 +139,7 @@ struct DecryptedProfile {
     auth_type: SshAuthType,
     password: Option<String>,
     private_key: Option<String>,
+    tunnels: Vec<TunnelSpec>,
 }
 
 // ─── Состояние ──────────────────────────────────────────────────────────────
@@ -200,6 +207,8 @@ pub struct ClientHandler {
     prompting: Arc<AtomicBool>,
     /// Почему ключ отвергнут — для понятного текста ошибки.
     rejection: Arc<Mutex<Option<String>>>,
+    /// Маршруты удалённых пробросов (-R) этой сессии.
+    tunnels: Arc<SessionTunnels>,
 }
 
 impl ClientHandler {
@@ -282,6 +291,28 @@ impl client::Handler for ClientHandler {
         }
         Ok(true)
     }
+
+    /// Сервер прислал соединение на удалённо проброшенный порт (`ssh -R`).
+    async fn server_channel_open_forwarded_tcpip(
+        &mut self,
+        channel: russh::Channel<client::Msg>,
+        _connected_address: &str,
+        connected_port: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        match self.tunnels.route(connected_port) {
+            Some(route) => {
+                reply.accept().await;
+                // Не блокируем цикл сессии: перекачка — отдельной задачей.
+                tauri::async_runtime::spawn(tunnels::serve_forwarded(channel, route));
+            }
+            None => reply.reject(russh::ChannelOpenFailure::ConnectFailed).await,
+        }
+        Ok(())
+    }
 }
 
 /// Активная сессия. Поля заполняются по мере установления соединения.
@@ -290,6 +321,7 @@ pub struct SessionEntry {
     pub(crate) handle: tokio::sync::Mutex<Option<Arc<Handle<ClientHandler>>>>,
     writer: tokio::sync::Mutex<Option<ChannelWriteHalf<client::Msg>>>,
     pub(crate) sftp: tokio::sync::Mutex<Option<Arc<SftpSession>>>,
+    pub(crate) tunnels: Arc<SessionTunnels>,
 }
 
 pub struct SshState {
@@ -332,6 +364,7 @@ impl SshState {
             port: p.port,
             username: p.username,
             auth_type: p.auth_type,
+            tunnels: p.tunnels,
         }))
     }
 
@@ -343,6 +376,7 @@ impl SshState {
         let entry = self.sessions.lock().ok().and_then(|mut m| m.remove(id));
         let Some(entry) = entry else { return };
         entry.cancelled.store(true, Ordering::Relaxed);
+        entry.tunnels.stop_all();
         let sftp = entry.sftp.lock().await.take();
         if let Some(sftp) = sftp {
             let _ = sftp.close().await;
@@ -567,6 +601,7 @@ async fn run_session<R: Runtime>(
         }),
         prompting: prompting.clone(),
         rejection: Arc::new(Mutex::new(None)),
+        tunnels: entry.tunnels.clone(),
     };
 
     // Таймаут 15 с (readyTimeout ssh2), но время в диалоге ключа сервера не считается.
@@ -614,8 +649,24 @@ async fn run_session<R: Runtime>(
     };
     let (mut reader, writer) = channel.split();
     *entry.writer.lock().await = Some(writer);
-    *entry.handle.lock().await = Some(handle);
+    *entry.handle.lock().await = Some(handle.clone());
     emit_status(&app, &sid, SshSessionStatus::Connected, None);
+
+    // Туннели профиля с автозапуском. Ошибка одного не мешает остальным и сессии.
+    let auto: Vec<TunnelSpec> = p.tunnels.iter().filter(|t| t.auto_start).cloned().collect();
+    if !auto.is_empty() {
+        for spec in auto {
+            let id = spec.id.clone();
+            if let Err(e) = entry.tunnels.start(handle.clone(), spec).await {
+                eprintln!("[ssh] tunnel {id} autostart failed: {}", e.message);
+                let _ = app.emit(
+                    tunnels::TUNNELS_EVENT,
+                    serde_json::json!({ "sessionId": sid, "tunnelId": id, "error": e.message }),
+                );
+            }
+        }
+        tunnels::notify(&app, &sid);
+    }
 
     // lastConnectedAt в профиле.
     let now = super::ping::now_ms();
@@ -671,6 +722,7 @@ async fn run_session<R: Runtime>(
         }
     }
 
+    entry.tunnels.stop_all();
     emit_status(&app, &sid, SshSessionStatus::Disconnected, None);
     if let Some(sftp) = entry.sftp.lock().await.take() {
         let _ = sftp.close().await;
@@ -822,6 +874,7 @@ pub fn ssh_save_profile(
         note: query.note,
         last_connected_at: query.last_connected_at,
         os_id: None,
+        tunnels: Vec::new(),
     };
     state.profiles.update(|list| {
         let mut stored = stored;
@@ -832,6 +885,8 @@ pub fn ssh_save_profile(
                 {
                     stored.os_id = existing.os_id.clone();
                 }
+                // Туннели редактируются отдельно (`ssh_save_tunnels`) — форма профиля их не шлёт.
+                stored.tunnels = std::mem::take(&mut existing.tunnels);
                 let public = stored.public();
                 *existing = stored;
                 Ok(public)
@@ -896,6 +951,7 @@ pub async fn ssh_connect<R: Runtime>(
         handle: tokio::sync::Mutex::new(None),
         writer: tokio::sync::Mutex::new(None),
         sftp: tokio::sync::Mutex::new(None),
+        tunnels: Arc::new(SessionTunnels::default()),
     });
     if let Ok(mut m) = state.sessions.lock() {
         m.insert(sid.clone(), entry.clone());
@@ -910,6 +966,32 @@ pub async fn ssh_connect<R: Runtime>(
         private_key,
     ));
     Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveTunnelsQuery {
+    pub profile_id: String,
+    pub tunnels: Vec<TunnelSpec>,
+}
+
+/// Сохранить список туннелей профиля (запуск — `ssh_tunnel_start`).
+#[tauri::command]
+pub fn ssh_save_tunnels(
+    state: State<'_, SshState>,
+    query: SaveTunnelsQuery,
+) -> AppResult<SshProfilePublic> {
+    for t in &query.tunnels {
+        t.validate()?;
+    }
+    state.profiles.update(|list| {
+        let p = list
+            .iter_mut()
+            .find(|p| p.id == query.profile_id)
+            .ok_or_else(|| AppError::new("E_NOT_FOUND", "Профиль не найден"))?;
+        p.tunnels = query.tunnels;
+        Ok(p.public())
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -994,6 +1076,7 @@ mod tests {
             note: None,
             last_connected_at: None,
             os_id: Some("ubuntu".into()),
+            tunnels: vec![],
         };
         let v = serde_json::to_value(p.public()).unwrap();
         assert_eq!(v["hasPassword"], true);

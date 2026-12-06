@@ -41,13 +41,23 @@ pub fn app_builder<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         .manage(commands::httpinspect::HttpInspectState::default())
         .invoke_handler(tauri::generate_handler![
             commands::app::app_get_platform_info,
+            commands::export::app_save_file,
             commands::settings::app_get_settings,
             commands::settings::app_set_settings,
             commands::dns::dns_lookup,
             commands::whois::dns_whois,
             commands::ssl::dns_ssl,
+            commands::httpcollections::httpcol_load,
+            commands::httpcollections::httpcol_save,
             commands::httpinspect::httpinspect_send,
             commands::httpinspect::httpinspect_cancel,
+            commands::iplocation::iplocation_status,
+            commands::iplocation::iplocation_lookup,
+            commands::iplocation::iplocation_download,
+            commands::iplocation::iplocation_cancel_download,
+            commands::iplocation::iplocation_delete,
+            commands::iplocation::iplocation_rdap,
+            commands::iplocation::iplocation_open_map,
             commands::subdomains::subdomains_start,
             commands::subdomains::subdomains_cancel,
             commands::netinfo::netinfo_get_addresses,
@@ -64,6 +74,12 @@ pub fn app_builder<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             commands::tracer::tracer_start,
             commands::tracer::tracer_stop,
             commands::localports::localports_list,
+            commands::monitor::monitor_list,
+            commands::monitor::monitor_save,
+            commands::monitor::monitor_delete,
+            commands::monitor::monitor_set_enabled,
+            commands::monitor::monitor_check_now,
+            commands::monitor::monitor_set_notify,
             commands::updater::updater_get_state,
             commands::updater::updater_check,
             commands::updater::updater_open_releases,
@@ -75,6 +91,10 @@ pub fn app_builder<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             commands::ssh::ssh_input,
             commands::ssh::ssh_resize,
             commands::ssh::ssh_hostkey_decision,
+            commands::ssh::ssh_save_tunnels,
+            commands::tunnels::ssh_tunnel_start,
+            commands::tunnels::ssh_tunnel_stop,
+            commands::tunnels::ssh_tunnel_list,
             commands::sftp::sftp_open,
             commands::sftp::sftp_close,
             commands::sftp::sftp_list,
@@ -97,6 +117,10 @@ pub fn app_builder<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             commands::sshkeys::sshkeys_import,
             commands::sshkeys::sshkeys_delete,
             commands::sshkeys::sshkeys_export,
+            commands::wol::wol_list,
+            commands::wol::wol_save,
+            commands::wol::wol_delete,
+            commands::wol::wol_wake,
         ])
 }
 
@@ -112,12 +136,28 @@ pub fn manage_storage<R: Runtime, M: Manager<R>>(app: &M, dir: &Path, secrets: s
     app.manage(commands::sshkeys::SshKeysState::new(
         dir.join("ssh-keys.json"),
     ));
+    // HTTP-инспектор: коллекции запросов и окружения (секреты зашифрованы).
+    app.manage(commands::httpcollections::HttpCollectionsState::new(
+        dir.join("http-collections.json"),
+    ));
+    // Wake-on-LAN: сохранённые устройства.
+    app.manage(commands::wol::WolState::new(dir.join("wol-devices.json")));
+    // Мониторинг доступности: цели и настройка уведомлений.
+    app.manage(commands::monitor::MonitorState::new(
+        dir.join("monitors.json"),
+    ));
+    // IP-локация: офлайн-базы DB-IP в отдельном подкаталоге.
+    app.manage(commands::iplocation::IpLocationState::new(
+        dir.join("geoip"),
+    ));
     app.manage(secrets);
 }
 
 fn main() {
     app_builder(tauri::Builder::default())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             manage_storage(app, &dir, secrets::Secrets::keyring());
@@ -139,6 +179,20 @@ fn main() {
                 .get()
                 .update_check_on_start;
             commands::updater::maybe_check_on_start(app.handle(), check_on_start);
+
+            // Мониторинг: системные уведомления о падении/восстановлении и запуск проверок.
+            let notify_app = app.handle().clone();
+            app.state::<commands::monitor::MonitorState>()
+                .set_notifier(std::sync::Arc::new(move |title: &str, body: &str| {
+                    use tauri_plugin_notification::NotificationExt;
+                    let _ = notify_app
+                        .notification()
+                        .builder()
+                        .title(title)
+                        .body(body)
+                        .show();
+                }));
+            commands::monitor::resume_all(app.handle());
             Ok(())
         })
         .run(tauri::generate_context!())

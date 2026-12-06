@@ -1,6 +1,8 @@
 import { Fragment, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Search, Loader2, ShieldCheck, ShieldAlert, Globe } from 'lucide-react'
+import { ExportButtons } from '@/components/ExportButtons'
+import { fileSafe } from '@/lib/export'
 import {
   Button,
   Input,
@@ -120,7 +122,17 @@ export function DnsPage(): JSX.Element {
             <span>
               {result.host} · {result.server}
             </span>
-            <span className="font-mono tabular-nums">{result.elapsedMs} ms</span>
+            <span className="flex items-center gap-2">
+              {result.records.length > 0 && (
+                <ExportButtons
+                  name={`dns-${fileSafe(result.host)}`}
+                  header={['Host', 'Type', 'Value', 'Priority']}
+                  rows={() => result.records.map((r) => [result.host, r.type, r.value, r.priority])}
+                  json={() => result}
+                />
+              )}
+              <span className="font-mono tabular-nums">{result.elapsedMs} ms</span>
+            </span>
           </div>
           {result.records.length === 0 ? (
             <EmptyState icon={Globe} title={t('dns.noRecords')} />

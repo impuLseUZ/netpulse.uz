@@ -20,16 +20,8 @@ import {
   TR,
   TD
 } from '@/components/ui'
+import { download, fileSafe } from '@/lib/export'
 
-function download(filename: string, content: string, mime: string): void {
-  const blob = new Blob([content], { type: mime })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = filename
-  a.click()
-  URL.revokeObjectURL(url)
-}
 
 export function SubdomainsPage(): JSX.Element {
   const { t } = useTranslation()
@@ -49,13 +41,13 @@ export function SubdomainsPage(): JSX.Element {
   const canStart = domain.trim().length > 0 && (useCrtSh || useBruteforce) && !running
 
   const exportJson = (): void => {
-    download(`netpulse-subdomains-${domain}.json`, JSON.stringify(list, null, 2), 'application/json')
+    void download(`netpulse-subdomains-${fileSafe(domain)}.json`, JSON.stringify(list, null, 2), 'application/json')
   }
   const exportCsv = (): void => {
     const escape = (v: string): string => (/[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v)
     const header = ['Subdomain', 'IPs', 'Source']
     const rows = list.map((h) => [h.subdomain, h.ips.join(' '), h.source].map((c) => escape(c)).join(','))
-    download(`netpulse-subdomains-${domain}.csv`, [header.join(','), ...rows].join('\n'), 'text/csv')
+    void download(`netpulse-subdomains-${fileSafe(domain)}.csv`, [header.join(','), ...rows].join('\n'), 'text/csv')
   }
 
   return (

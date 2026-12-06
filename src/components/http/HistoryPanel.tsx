@@ -1,7 +1,7 @@
 /** Боковая панель истории: поиск, повтор одним кликом, удаление. */
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { History, Search, Trash2, X } from 'lucide-react'
+import { Search, Trash2, X } from 'lucide-react'
 import { cn } from '@/lib/cn'
 import type { HistoryEntry } from '@/store/httpinspect'
 import { METHOD_COLOR } from './model'
@@ -46,14 +46,20 @@ export function HistoryPanel({
   )
 
   return (
-    <aside className="w-64 shrink-0 border-r border-border bg-surface/40 flex flex-col min-h-0">
-      <div className="h-11 px-3 flex items-center gap-2 border-b border-border shrink-0">
-        <History size={14} className="text-muted" />
-        <span className="text-xs font-medium">{t('httpinspect.history.title')}</span>
-        <span className="text-[10px] text-muted tabular-nums">{entries.length || ''}</span>
-        {entries.length > 0 &&
-          (confirmClear ? (
-            <span className="ml-auto flex items-center gap-1.5 text-[11px]">
+    <div className="flex flex-col min-h-0 flex-1">
+      {entries.length > 0 && (
+        <div className="p-2 shrink-0 flex items-center gap-1.5">
+          <div className="relative flex-1">
+            <Search size={12} className="absolute left-2 top-1/2 -translate-y-1/2 text-muted" />
+            <input
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder={t('httpinspect.history.search')}
+              className="h-7 w-full pl-7 pr-2 rounded-control bg-surface-2 border border-border text-xs outline-none focus:border-accent"
+            />
+          </div>
+          {confirmClear ? (
+            <span className="flex items-center gap-1 text-[11px] shrink-0">
               <button onClick={() => (onClear(), setConfirmClear(false))} className="text-danger hover:underline">
                 {t('httpinspect.history.clearConfirm')}
               </button>
@@ -66,23 +72,11 @@ export function HistoryPanel({
               onClick={() => setConfirmClear(true)}
               title={t('httpinspect.history.clear')}
               aria-label={t('httpinspect.history.clear')}
-              className="ml-auto p-1 rounded text-muted hover:text-danger"
+              className="p-1 rounded text-muted hover:text-danger shrink-0"
             >
               <Trash2 size={13} />
             </button>
-          ))}
-      </div>
-      {entries.length > 0 && (
-        <div className="p-2 shrink-0">
-          <div className="relative">
-            <Search size={12} className="absolute left-2 top-1/2 -translate-y-1/2 text-muted" />
-            <input
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              placeholder={t('httpinspect.history.search')}
-              className="h-7 w-full pl-7 pr-2 rounded-control bg-surface-2 border border-border text-xs outline-none focus:border-accent"
-            />
-          </div>
+          )}
         </div>
       )}
       <div className="flex-1 min-h-0 overflow-y-auto px-1.5 pb-2">
@@ -133,6 +127,6 @@ export function HistoryPanel({
         })}
         {entries.length > 0 && !list.length && <p className="text-[11px] text-muted px-3 py-4 text-center">{t('httpinspect.res.nothingFound')}</p>}
       </div>
-    </aside>
+    </div>
   )
 }

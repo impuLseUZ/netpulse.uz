@@ -7,7 +7,9 @@
  */
 import { create } from 'zustand'
 import type { HttpResponseResult } from '@shared/httpinspect-types'
-import { buildQuery, emptyDraft, redactForHistory, type RequestDraft } from '@/components/http/model'
+import type { CollectionsDoc, HttpEnvironment } from '@shared/httpcol-types'
+import { buildQuery, emptyDraft, newId, redactForHistory, type RequestDraft } from '@/components/http/model'
+import { applyEnv, envValues, usedVars } from '@/components/http/env'
 
 export interface HistoryEntry {
   id: string
@@ -52,6 +54,26 @@ interface HttpInspectState {
   cancel: () => void
   removeHistory: (id: string) => void
   clearHistory: () => void
+  // ── Коллекции и окружения ──
+  doc: CollectionsDoc
+  docLoaded: boolean
+  /** Открытый сохранённый запрос (для «Сохранить»). */
+  current: { collectionId: string; requestId: string } | null
+  loadDoc: () => Promise<void>
+  saveDoc: (doc: CollectionsDoc) => Promise<string | null>
+  openSaved: (collectionId: string, requestId: string) => void
+  /** Обновить открытый сохранённый запрос либо сохранить как новый. */
+  saveRequest: (target?: { collectionId: string; name: string }) => Promise<string | null>
+  setActiveEnv: (id: string | undefined) => Promise<void>
+}
+
+export const activeEnv = (doc: CollectionsDoc): HttpEnvironment | undefined =>
+  doc.environments.find((e) => e.id === doc.activeEnvironment)
+
+/** Переменные запроса, которых нет в активном окружении. */
+export function missingVars(draft: RequestDraft, doc: CollectionsDoc): string[] {
+  const vars = envValues(activeEnv(doc))
+  return usedVars(draft).filter((v) => !(v in vars))
 }
 
 let seq = 0
@@ -64,18 +86,28 @@ export const useHttpInspectStore = create<HttpInspectState>((set, get) => ({
   requestId: null,
   history: loadHistory(),
 
+  doc: { collections: [], environments: [] },
+  docLoaded: false,
+  current: null,
+
   setDraft: (patch) =>
     set((s) => ({ draft: typeof patch === 'function' ? patch(s.draft) : { ...s.draft, ...patch } })),
 
-  replaceDraft: (d) => set({ draft: d }),
+  replaceDraft: (d) => set({ draft: d, current: null }),
 
   send: async () => {
     const { draft, loading } = get()
     if (loading || !draft.url.trim()) return
+    const missing = missingVars(draft, get().doc)
+    if (missing.length) {
+      set({ error: `Не заданы переменные окружения: ${missing.map((m) => `{{${m}}}`).join(', ')}` })
+      return
+    }
+    const resolved = applyEnv(draft, envValues(activeEnv(get().doc)))
     const requestId = `req-${Date.now().toString(36)}-${(seq++).toString(36)}`
     // Предыдущий ответ остаётся на экране, пока идёт новый запрос.
     set({ loading: true, error: null, requestId })
-    const res = await window.netpulse.httpinspect.send(buildQuery(draft, requestId))
+    const res = await window.netpulse.httpinspect.send(buildQuery(resolved, requestId))
     // Ответ на уже отменённый/заменённый запрос не показываем.
     if (get().requestId !== requestId) return
     const entry: HistoryEntry = {
@@ -114,5 +146,57 @@ export const useHttpInspectStore = create<HttpInspectState>((set, get) => ({
   clearHistory: () => {
     saveHistory([])
     set({ history: [] })
+  },
+
+  loadDoc: async () => {
+    const res = await window.netpulse.httpinspect.loadCollections()
+    if (res.ok) set({ doc: res.data, docLoaded: true })
+  },
+
+  saveDoc: async (doc) => {
+    const res = await window.netpulse.httpinspect.saveCollections(doc)
+    if (!res.ok) return res.error.message
+    // Открытый запрос удалили — отвязываемся от него.
+    const cur = get().current
+    const still = cur && doc.collections.some((c) => c.id === cur.collectionId && c.requests.some((r) => r.id === cur.requestId))
+    set({ doc: res.data, current: still ? cur : null })
+    return null
+  },
+
+  openSaved: (collectionId, requestId) => {
+    const r = get().doc.collections.find((c) => c.id === collectionId)?.requests.find((x) => x.id === requestId)
+    if (!r) return
+    set({ draft: { ...emptyDraft(), ...structuredClone(r.draft) }, current: { collectionId, requestId }, error: null })
+  },
+
+  saveRequest: async (target) => {
+    const { doc, draft, current } = get()
+    const copy = structuredClone(draft)
+    let next: CollectionsDoc
+    let cur = current
+    if (!target && current) {
+      next = {
+        ...doc,
+        collections: doc.collections.map((c) =>
+          c.id !== current.collectionId ? c : { ...c, requests: c.requests.map((r) => (r.id === current.requestId ? { ...r, draft: copy } : r)) }
+        )
+      }
+    } else if (target) {
+      const id = newId()
+      next = {
+        ...doc,
+        collections: doc.collections.map((c) =>
+          c.id !== target.collectionId ? c : { ...c, requests: [...c.requests, { id, name: target.name.trim(), draft: copy }] }
+        )
+      }
+      cur = { collectionId: target.collectionId, requestId: id }
+    } else return 'no target'
+    const err = await get().saveDoc(next)
+    if (!err) set({ current: cur })
+    return err
+  },
+
+  setActiveEnv: async (id) => {
+    await get().saveDoc({ ...get().doc, activeEnvironment: id })
   }
 }))

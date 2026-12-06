@@ -293,3 +293,64 @@ fn http_insecure_mode_reads_self_signed() {
         assert_eq!(r["status"], 200);
     });
 }
+
+#[test]
+#[ignore]
+fn iplocation_real_dbip_asn_and_rdap() {
+    use crate::commands::iplocation::{self, Dataset, IpLocationState};
+    use std::sync::Arc;
+    rt().block_on(async {
+        let dir = crate::ipc_tests::test_dir("live-geoip");
+        let state = IpLocationState::new(dir);
+        // ASN — самая маленькая база (~5 МБ).
+        iplocation::download_dataset(
+            &state,
+            Dataset::Asn,
+            Arc::new(tokio::sync::Notify::new()),
+            |r, t| println!("asn: {r}/{t:?}"),
+        )
+        .await
+        .unwrap();
+        let info = iplocation::describe_ip(&state, "8.8.8.8".parse().unwrap());
+        println!("8.8.8.8: {}", json(&info));
+        assert_eq!(info.asn.unwrap().number, 15169);
+
+        let r = iplocation::rdap(&state, "1.1.1.1".parse().unwrap())
+            .await
+            .unwrap();
+        println!("rdap 1.1.1.1: {}", json(&r));
+        assert_eq!(r.registry.as_deref(), Some("APNIC"));
+        let r = iplocation::rdap(&state, "8.8.8.8".parse().unwrap())
+            .await
+            .unwrap();
+        println!("rdap 8.8.8.8: {}", json(&r));
+        assert_eq!(r.registry.as_deref(), Some("ARIN"));
+        assert!(r.organization.unwrap_or_default().contains("Google"));
+    });
+}
+
+/// Полная база городов (~57 МБ) — запускать отдельно: `cargo test iplocation_real_city -- --ignored`.
+#[test]
+#[ignore]
+fn iplocation_real_city() {
+    use crate::commands::iplocation::{self, Dataset, IpLocationState};
+    use std::sync::Arc;
+    rt().block_on(async {
+        let state = IpLocationState::new(crate::ipc_tests::test_dir("live-geoip-city"));
+        iplocation::download_dataset(
+            &state,
+            Dataset::City,
+            Arc::new(tokio::sync::Notify::new()),
+            |_, _| {},
+        )
+        .await
+        .unwrap();
+        for ip in ["8.8.8.8", "84.54.64.1", "2a00:1450:4001:80b::200e"] {
+            let info = iplocation::describe_ip(&state, ip.parse().unwrap());
+            println!("{ip}: {}", json(&info));
+            let geo = info.geo.expect("geo");
+            assert!(geo.country_code.is_some() && geo.latitude.is_some());
+            assert_eq!(geo.precision, "city");
+        }
+    });
+}

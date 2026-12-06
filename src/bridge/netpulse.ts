@@ -47,7 +47,10 @@ import type {
   LocalListResult,
   LocalEntry,
   SftpTransferQuery,
-  SftpCancelQuery
+  SftpCancelQuery,
+  TunnelSpec,
+  TunnelStatus,
+  TunnelsChangedEvent
 } from '@shared/ssh-types'
 import type { SubdomainHost, SubdomainProgress, SubdomainQuery } from '@shared/subdomains-types'
 import type { PortScanHost, PortScanProgress, PortScanQuery } from '@shared/portscan-types'
@@ -59,6 +62,18 @@ import type {
   SshKeyExportResult
 } from '@shared/sshkeys-types'
 import type { HttpRequestQuery, HttpResponseResult } from '@shared/httpinspect-types'
+import type { CollectionsDoc } from '@shared/httpcol-types'
+import type {
+  DatasetStatus,
+  DownloadProgress,
+  GeoDataset,
+  IpLocationStatus,
+  LookupItem,
+  LookupQuery,
+  RdapInfo
+} from '@shared/iplocation-types'
+import type { WolDevice, WolResult, WolWakeQuery } from '@shared/wol-types'
+import type { MonitorAlert, MonitorOverview, MonitorTarget, MonitorView } from '@shared/monitor-types'
 
 type Unsubscribe = () => void
 
@@ -106,7 +121,10 @@ export const netpulse = {
     getPlatformInfo: (): Promise<IpcResult<PlatformInfo>> => call('app_get_platform_info'),
     getSettings: (): Promise<IpcResult<AppSettings>> => call('app_get_settings'),
     setSettings: (patch: Partial<AppSettings>): Promise<IpcResult<AppSettings>> =>
-      call('app_set_settings', { patch })
+      call('app_set_settings', { patch }),
+    /** Новое для Tauri-версии: «Сохранить как» + запись файла; `null` — отменено. */
+    saveFile: (fileName: string, content: string): Promise<IpcResult<string | null>> =>
+      call('app_save_file', { query: { fileName, content } })
   },
 
   dns: {
@@ -175,7 +193,16 @@ export const netpulse = {
     onProfilesChanged: (cb: () => void): Unsubscribe => subscribe('ssh:profiles-changed', cb),
     /** Ответ на `onHostKey`; `false` в data — запрос уже неактуален. */
     hostKeyDecision: (query: SshHostKeyDecision): Promise<IpcResult<boolean>> =>
-      call('ssh_hostkey_decision', { query })
+      call('ssh_hostkey_decision', { query }),
+    /** Новое для Tauri-версии: SSH-туннели (-L / -R / SOCKS). */
+    saveTunnels: (profileId: string, tunnels: TunnelSpec[]): Promise<IpcResult<SshProfilePublic>> =>
+      call('ssh_save_tunnels', { query: { profileId, tunnels } }),
+    tunnelStart: (sessionId: string, spec: TunnelSpec): Promise<IpcResult<TunnelStatus>> =>
+      call('ssh_tunnel_start', { query: { sessionId, spec } }),
+    tunnelStop: (sessionId: string, tunnelId: string): Promise<IpcResult<boolean>> =>
+      call('ssh_tunnel_stop', { query: { sessionId, tunnelId } }),
+    tunnelList: (sessionId: string): Promise<IpcResult<TunnelStatus[]>> => call('ssh_tunnel_list', { query: { sessionId } }),
+    onTunnels: (cb: (ev: TunnelsChangedEvent) => void): Unsubscribe => subscribe('ssh:tunnels', cb)
   },
 
   sftp: {
@@ -238,7 +265,44 @@ export const netpulse = {
     send: (query: HttpRequestQuery): Promise<IpcResult<HttpResponseResult>> =>
       call('httpinspect_send', { query }),
     /** Новое для Tauri-версии: отменить запрос в полёте; `false` — он уже завершился. */
-    cancel: (requestId: string): Promise<IpcResult<boolean>> => call('httpinspect_cancel', { query: { requestId } })
+    cancel: (requestId: string): Promise<IpcResult<boolean>> => call('httpinspect_cancel', { query: { requestId } }),
+    /** Коллекции и окружения (секреты на диске зашифрованы бэкендом). */
+    loadCollections: (): Promise<IpcResult<CollectionsDoc>> => call('httpcol_load'),
+    saveCollections: (doc: CollectionsDoc): Promise<IpcResult<CollectionsDoc>> => call('httpcol_save', { query: doc })
+  },
+
+  /** Новое для Tauri-версии: IP-локация по офлайн-базам DB-IP + RDAP. */
+  iplocation: {
+    status: (): Promise<IpcResult<IpLocationStatus>> => call('iplocation_status'),
+    lookup: (query: LookupQuery): Promise<IpcResult<LookupItem[]>> => call('iplocation_lookup', { query }),
+    download: (dataset: GeoDataset): Promise<IpcResult<DatasetStatus>> =>
+      call('iplocation_download', { query: { dataset } }),
+    cancelDownload: (): Promise<IpcResult<boolean>> => call('iplocation_cancel_download'),
+    delete: (dataset: GeoDataset): Promise<IpcResult<DatasetStatus>> => call('iplocation_delete', { query: { dataset } }),
+    rdap: (ip: string): Promise<IpcResult<RdapInfo>> => call('iplocation_rdap', { query: { ip } }),
+    openMap: (lat: number, lon: number): Promise<IpcResult<void>> => call('iplocation_open_map', { query: { lat, lon } }),
+    onProgress: (cb: (p: DownloadProgress) => void): Unsubscribe => subscribe('iplocation:progress', cb)
+  },
+
+  /** Новое для Tauri-версии: мониторинг доступности (ping / TCP / HTTP). */
+  monitor: {
+    list: (): Promise<IpcResult<MonitorOverview>> => call('monitor_list'),
+    save: (target: MonitorTarget): Promise<IpcResult<MonitorView>> => call('monitor_save', { query: target }),
+    delete: (id: string): Promise<IpcResult<void>> => call('monitor_delete', { query: { id } }),
+    setEnabled: (id: string, enabled: boolean): Promise<IpcResult<MonitorView>> =>
+      call('monitor_set_enabled', { query: { id, enabled } }),
+    checkNow: (id: string): Promise<IpcResult<MonitorView>> => call('monitor_check_now', { query: { id } }),
+    setNotify: (notify: boolean): Promise<IpcResult<boolean>> => call('monitor_set_notify', { query: { notify } }),
+    onUpdate: (cb: (v: MonitorView) => void): Unsubscribe => subscribe('monitor:update', cb),
+    onAlert: (cb: (a: MonitorAlert) => void): Unsubscribe => subscribe('monitor:alert', cb)
+  },
+
+  /** Новое для Tauri-версии: Wake-on-LAN. */
+  wol: {
+    list: (): Promise<IpcResult<WolDevice[]>> => call('wol_list'),
+    save: (device: WolDevice): Promise<IpcResult<WolDevice>> => call('wol_save', { query: device }),
+    delete: (id: string): Promise<IpcResult<void>> => call('wol_delete', { query: { id } }),
+    wake: (query: WolWakeQuery): Promise<IpcResult<WolResult>> => call('wol_wake', { query })
   }
 }
 

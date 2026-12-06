@@ -5,8 +5,12 @@
 
 pub mod app;
 pub mod dns;
+pub mod export;
+pub mod httpcollections;
 pub mod httpinspect;
+pub mod iplocation;
 pub mod localports;
+pub mod monitor;
 pub mod netinfo;
 pub mod ping;
 pub mod portscanner;
@@ -20,5 +24,7 @@ pub mod ssl;
 pub mod subdomain_wordlist;
 pub mod subdomains;
 pub mod tracer;
+pub mod tunnels;
 pub mod updater;
 pub mod whois;
+pub mod wol;

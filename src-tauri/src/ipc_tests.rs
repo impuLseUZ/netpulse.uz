@@ -528,3 +528,267 @@ fn httpinspect_cancel_in_flight_request() {
         false
     );
 }
+
+#[test]
+fn iplocation_commands_over_ipc() {
+    use crate::commands::iplocation::test_mmdb;
+    let dir = test_dir("ipc-geoip");
+    std::fs::create_dir_all(dir.join("geoip")).unwrap();
+    std::fs::write(
+        dir.join("geoip").join("dbip-city-lite.mmdb"),
+        test_mmdb::build(test_mmdb::city_record(), "DBIP-City-Lite"),
+    )
+    .unwrap();
+    let (_app, w) = app_in(&dir);
+
+    let st = invoke(&w, "iplocation_status", json!({})).unwrap();
+    let ds = st["datasets"].as_array().unwrap();
+    assert_eq!(ds.len(), 3);
+    assert_eq!(
+        ds.iter().find(|d| d["id"] == "city").unwrap()["installed"],
+        true
+    );
+    assert_eq!(
+        ds.iter().find(|d| d["id"] == "asn").unwrap()["installed"],
+        false
+    );
+
+    let items = invoke(
+        &w,
+        "iplocation_lookup",
+        json!({ "query": { "targets": ["84.54.70.1", "10.0.0.1"], "ptr": false } }),
+    )
+    .unwrap();
+    assert_eq!(items[0]["ips"][0]["geo"]["countryCode"], "UZ");
+    assert_eq!(items[0]["ips"][0]["geo"]["city"]["ru"], "Ташкент");
+    assert_eq!(items[1]["ips"][0]["scope"], "private");
+
+    let after = invoke(
+        &w,
+        "iplocation_delete",
+        json!({ "query": { "dataset": "city" } }),
+    )
+    .unwrap();
+    assert_eq!(after["installed"], false);
+    assert!(!dir.join("geoip").join("dbip-city-lite.mmdb").exists());
+
+    let err = invoke(&w, "iplocation_rdap", json!({ "query": { "ip": "nope" } })).unwrap_err();
+    assert_eq!(err["code"], "E_INVALID_IP");
+    assert_eq!(
+        invoke(&w, "iplocation_cancel_download", json!({})).unwrap(),
+        false
+    );
+}
+
+#[test]
+fn monitor_tcp_down_up_alerts_http_keyword_pause_delete() {
+    use std::sync::{Arc, Mutex};
+    use tauri::Manager;
+    let dir = test_dir("ipc-monitor");
+    let (app, w) = app_in(&dir);
+    let notes: Arc<Mutex<Vec<String>>> = Arc::default();
+    let n2 = notes.clone();
+    app.state::<crate::commands::monitor::MonitorState>()
+        .set_notifier(Arc::new(move |title: &str, _body: &str| {
+            n2.lock().unwrap().push(title.to_string())
+        }));
+    let updates = events(&app, "monitor:update");
+    let alerts = events(&app, "monitor:alert");
+
+    // TCP-цель: слушатель, который потом закроем.
+    let (listener, port) = local_listener();
+    let accept = std::thread::spawn(move || {
+        listener.set_nonblocking(true).unwrap();
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until {
+            let _ = listener.accept();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+    let saved = invoke(
+        &w,
+        "monitor_save",
+        json!({ "query": { "name": "DB", "kind": "tcp", "target": "127.0.0.1", "port": port, "intervalSec": 3600, "timeoutMs": 1000 } }),
+    )
+    .unwrap();
+    let id = saved["target"]["id"].as_str().unwrap().to_string();
+    assert!(id.starts_with("mon-"));
+    let up = wait_for(&updates, Duration::from_secs(5), |e| {
+        e["target"]["id"] == id.as_str()
+    });
+    assert_eq!(up["live"]["health"], "up");
+    assert!(up["live"]["history"][0]["ms"].is_number());
+
+    // Слушатель закрыт → две неудачи подряд → down + уведомление.
+    accept.join().unwrap();
+    let first = invoke(&w, "monitor_check_now", json!({ "query": { "id": id } })).unwrap();
+    assert_eq!(first["live"]["health"], "up", "one failure is tolerated");
+    let second = invoke(&w, "monitor_check_now", json!({ "query": { "id": id } })).unwrap();
+    assert_eq!(second["live"]["health"], "down");
+    let alert = wait_for(&alerts, Duration::from_secs(5), |e| e["health"] == "down");
+    assert_eq!(alert["name"], "DB");
+    assert!(alert["error"].as_str().unwrap().contains(&port.to_string()));
+    assert_eq!(notes.lock().unwrap().as_slice(), ["DB недоступен"]);
+
+    // Порт снова слушает → up и уведомление о восстановлении.
+    let again = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    let back = invoke(&w, "monitor_check_now", json!({ "query": { "id": id } })).unwrap();
+    assert_eq!(back["live"]["health"], "up");
+    wait_for(&alerts, Duration::from_secs(5), |e| e["health"] == "up");
+    assert_eq!(notes.lock().unwrap().len(), 2);
+    drop(again);
+
+    // HTTP с ключевым словом.
+    let ok_body = "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nstatus: ok";
+    let http_port = raw_http(vec![
+        Some(ok_body.into()),
+        Some(ok_body.into()),
+        Some(ok_body.into()),
+    ]);
+    let url = format!("http://127.0.0.1:{http_port}/health");
+    let web = invoke(
+        &w,
+        "monitor_save",
+        json!({ "query": { "name": "API", "kind": "http", "target": url, "intervalSec": 3600, "timeoutMs": 2000, "keyword": "ok" } }),
+    )
+    .unwrap();
+    let web_id = web["target"]["id"].as_str().unwrap().to_string();
+    let h = wait_for(&updates, Duration::from_secs(5), |e| {
+        e["target"]["id"] == web_id.as_str()
+    });
+    assert_eq!(h["live"]["health"], "up");
+    assert_eq!(h["live"]["history"][0]["code"], 200);
+    // Тот же адрес, другое слово — история сохраняется, проверка не проходит.
+    let mut changed = web["target"].clone();
+    changed["keyword"] = json!("degraded");
+    invoke(&w, "monitor_save", json!({ "query": changed })).unwrap();
+    let miss = wait_for(&updates, Duration::from_secs(5), |e| {
+        e["target"]["id"] == web_id.as_str() && e["live"]["checks"] == 2
+    });
+    assert_eq!(miss["live"]["history"][1]["ok"], false);
+    assert!(miss["live"]["history"][1]["error"]
+        .as_str()
+        .unwrap()
+        .contains("degraded"));
+
+    // Пауза, уведомления, удаление, файл на диске.
+    let paused = invoke(
+        &w,
+        "monitor_set_enabled",
+        json!({ "query": { "id": web_id, "enabled": false } }),
+    )
+    .unwrap();
+    assert_eq!(paused["live"]["health"], "paused");
+    assert_eq!(
+        invoke(
+            &w,
+            "monitor_set_notify",
+            json!({ "query": { "notify": false } })
+        )
+        .unwrap(),
+        false
+    );
+    let list = invoke(&w, "monitor_list", json!({})).unwrap();
+    assert_eq!(list["notify"], false);
+    assert_eq!(list["monitors"].as_array().unwrap().len(), 2);
+    let invalid = invoke(
+        &w,
+        "monitor_save",
+        json!({ "query": { "name": "x", "kind": "tcp", "target": "127.0.0.1", "intervalSec": 60, "timeoutMs": 1000 } }),
+    )
+    .unwrap_err();
+    assert_eq!(invalid["code"], "E_INVALID_INPUT");
+    invoke(&w, "monitor_delete", json!({ "query": { "id": id } })).unwrap();
+    let on_disk = std::fs::read_to_string(dir.join("monitors.json")).unwrap();
+    assert!(on_disk.contains("API") && !on_disk.contains("\"DB\""));
+}
+
+#[test]
+fn wol_devices_save_dedupe_wake_delete() {
+    let dir = test_dir("ipc-wol");
+    let (_app, w) = app_in(&dir);
+    let rx = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    rx.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let port = rx.local_addr().unwrap().port();
+
+    let d = invoke(
+        &w,
+        "wol_save",
+        json!({ "query": { "name": " NAS ", "mac": "aa-bb-cc-dd-ee-ff", "broadcast": "127.0.0.1", "port": port } }),
+    )
+    .unwrap();
+    assert_eq!(d["mac"], "AA:BB:CC:DD:EE:FF");
+    assert_eq!(d["name"], "NAS");
+    let id = d["id"].as_str().unwrap().to_string();
+    // Тот же MAC — обновление, а не дубль.
+    let again = invoke(
+        &w,
+        "wol_save",
+        json!({ "query": { "name": "NAS-2", "mac": "AABBCCDDEEFF", "broadcast": "127.0.0.1", "port": port } }),
+    )
+    .unwrap();
+    assert_eq!(again["id"], id.as_str());
+    assert_eq!(
+        invoke(&w, "wol_list", json!({}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let r = invoke(&w, "wol_wake", json!({ "query": { "id": id } })).unwrap();
+    assert_eq!(r["sentTo"][0], format!("127.0.0.1:{port}"));
+    let mut buf = [0u8; 200];
+    let n = rx.recv(&mut buf).unwrap();
+    assert_eq!(n, 102);
+    assert_eq!(&buf[6..12], &[0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]);
+    assert!(invoke(&w, "wol_list", json!({})).unwrap()[0]["lastSentAt"].is_u64());
+
+    let bad = invoke(
+        &w,
+        "wol_save",
+        json!({ "query": { "name": "x", "mac": "12:34" } }),
+    )
+    .unwrap_err();
+    assert_eq!(bad["code"], "E_INVALID_INPUT");
+    invoke(&w, "wol_delete", json!({ "query": { "id": id } })).unwrap();
+    assert!(invoke(&w, "wol_list", json!({}))
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn http_collections_roundtrip_without_plaintext_secrets() {
+    let dir = test_dir("ipc-httpcol");
+    let (_app, w) = app_in(&dir);
+    assert_eq!(
+        invoke(&w, "httpcol_load", json!({})).unwrap()["collections"],
+        json!([])
+    );
+    let doc = json!({ "query": {
+        "collections": [{ "id": "c1", "name": "API", "requests": [{ "id": "r1", "name": "Me",
+            "draft": { "method": "GET", "url": "{{baseUrl}}/me",
+                       "headers": [{ "id": "h", "key": "Authorization", "value": "Bearer topsecret", "enabled": true }],
+                       "auth": { "mode": "bearer", "token": "tok-123", "username": "", "password": "" } } }] }],
+        "environments": [{ "id": "e1", "name": "Prod", "variables": [
+            { "key": "baseUrl", "value": "https://api.example.com", "secret": false, "enabled": true },
+            { "key": "apiKey", "value": "k-999", "secret": true, "enabled": true } ] }],
+        "activeEnvironment": "e1" } });
+    invoke(&w, "httpcol_save", doc.clone()).unwrap();
+    let disk = std::fs::read_to_string(dir.join("http-collections.json")).unwrap();
+    for leaked in ["topsecret", "tok-123", "k-999"] {
+        assert!(!disk.contains(leaked), "{leaked} leaked to disk");
+    }
+    let loaded = invoke(&w, "httpcol_load", json!({})).unwrap();
+    assert_eq!(loaded, doc["query"]);
+    let bad = invoke(
+        &w,
+        "httpcol_save",
+        json!({ "query": { "collections": [{ "id": "c", "name": "" }] } }),
+    )
+    .unwrap_err();
+    assert_eq!(bad["code"], "E_INVALID_INPUT");
+}

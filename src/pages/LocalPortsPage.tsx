@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { RefreshCw, ServerCog, Search } from 'lucide-react'
 import { useLocalPortsStore } from '@/store/localports'
+import { ExportButtons } from '@/components/ExportButtons'
 import {
   Button,
   Input,
@@ -85,6 +86,14 @@ export function LocalPortsPage(): JSX.Element {
             </Pill>
           ))}
         </PillGroup>
+        {list.length > 0 && (
+          <ExportButtons
+            name="localports"
+            header={['Protocol', 'Address', 'Port', 'PID', 'Process']}
+            rows={() => list.map((e) => [e.protocol, e.localAddress, e.port, e.pid, e.processName])}
+            json={() => list}
+          />
+        )}
         <label className="flex items-center gap-2 text-sm cursor-pointer">
           <Toggle checked={autoRefresh} onChange={setAutoRefresh} label={t('localports.autoRefresh')} />
           {t('localports.autoRefresh')}

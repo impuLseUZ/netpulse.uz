@@ -10,6 +10,7 @@ import {
   ChevronDown,
   ChevronUp,
   FileQuestion,
+  Save,
   Search,
   ShieldAlert,
   ShieldCheck,
@@ -20,6 +21,7 @@ import { Badge, CopyButton, Pill, PillGroup } from '@/components/ui'
 import { cn } from '@/lib/cn'
 import { BodyViewer, findMatches } from './BodyViewer'
 import { responseCookies } from './cookies'
+import { download, ts } from '@/lib/export'
 
 type Tab = 'body' | 'headers' | 'cookies' | 'redirects' | 'security'
 type BodyView = 'pretty' | 'raw' | 'preview'
@@ -280,6 +282,16 @@ export function ResponseView({ r, requestUrl }: { r: HttpResponseResult; request
                 </>
               )}
               {r.body && <CopyButton value={text} className={view === 'preview' ? 'ml-auto' : ''} />}
+              {r.body && !binary && (
+                <button
+                  onClick={() => void download(`netpulse-response-${ts()}.${r.isJson ? 'json' : isHtml ? 'html' : 'txt'}`, text)}
+                  title={t('httpinspect.res.saveBody')}
+                  aria-label={t('httpinspect.res.saveBody')}
+                  className="inline-flex items-center justify-center w-6 h-6 rounded-md text-muted hover:text-fg hover:bg-surface-2"
+                >
+                  <Save size={13} />
+                </button>
+              )}
             </div>
             {r.bodyTruncated && <p className="text-[11px] text-warn px-3 pt-2">{t('httpinspect.bodyTruncated')}</p>}
             <div className="flex-1 min-h-0 overflow-auto">

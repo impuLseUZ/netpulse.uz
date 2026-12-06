@@ -4,7 +4,8 @@
 //!  - пароль: только `tester` / `secret`; ключ: только из списка разрешённых;
 //!  - shell: сразу пишет `welcome\r\n`, дальше эхо ввода; `exit\r` закрывает канал;
 //!    изменение размера отвечает строкой `resized:<cols>x<rows>`;
-//!  - SFTP: файловые операции поверх реальной папки `root` (внутри target/test-tmp).
+//!  - SFTP: файловые операции поверх реальной папки `root` (внутри target/test-tmp);
+//!  - пробросы: direct-tcpip (`-L`, SOCKS) и tcpip-forward (`-R`) — только 127.0.0.1.
 
 use std::collections::HashMap;
 use std::fs;
@@ -62,6 +63,7 @@ pub fn start(root: PathBuf) -> TestServer {
                 shared: shared.clone(),
                 channels: HashMap::new(),
                 shells: Vec::new(),
+                forwards: HashMap::new(),
             };
             let cfg = config.clone();
             tauri::async_runtime::spawn(async move {
@@ -83,6 +85,8 @@ struct SshHandler {
     channels: HashMap<ChannelId, Channel<Msg>>,
     /// Эхо только для shell-каналов: данные SFTP-канала обрабатывает russh-sftp.
     shells: Vec<ChannelId>,
+    /// Активные удалённые пробросы: порт → задача слушателя.
+    forwards: HashMap<u32, tauri::async_runtime::JoinHandle<()>>,
 }
 
 impl russh::server::Handler for SshHandler {
@@ -121,6 +125,84 @@ impl russh::server::Handler for SshHandler {
         self.channels.insert(channel.id(), channel);
         reply.accept().await;
         Ok(())
+    }
+
+    /// `ssh -L` / SOCKS: сервер подключается к цели и гоняет байты в канал.
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        channel: Channel<Msg>,
+        host: &str,
+        port: u32,
+        _oa: &str,
+        _op: u32,
+        reply: ChannelOpenHandle,
+        _s: &mut Session,
+    ) -> Result<(), Self::Error> {
+        match tokio::net::TcpStream::connect((host, port as u16)).await {
+            Ok(mut sock) => {
+                reply.accept().await;
+                tauri::async_runtime::spawn(async move {
+                    let mut stream = channel.into_stream();
+                    let _ = tokio::io::copy_bidirectional(&mut sock, &mut stream).await;
+                });
+            }
+            Err(_) => reply.reject(russh::ChannelOpenFailure::ConnectFailed).await,
+        }
+        Ok(())
+    }
+
+    /// `ssh -R`: слушаем порт на «сервере» и открываем forwarded-tcpip каналы клиенту.
+    async fn tcpip_forward(
+        &mut self,
+        address: &str,
+        port: &mut u32,
+        session: &mut Session,
+    ) -> Result<bool, Self::Error> {
+        if address != "127.0.0.1" {
+            return Ok(false); // как sshd без GatewayPorts
+        }
+        let Ok(listener) = tokio::net::TcpListener::bind(("127.0.0.1", *port as u16)).await else {
+            return Ok(false);
+        };
+        let bound = listener.local_addr().unwrap().port() as u32;
+        *port = bound;
+        let handle = session.handle();
+        let task = tauri::async_runtime::spawn(async move {
+            while let Ok((mut sock, peer)) = listener.accept().await {
+                let handle = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Ok(ch) = handle
+                        .channel_open_forwarded_tcpip(
+                            "127.0.0.1",
+                            bound,
+                            peer.ip().to_string(),
+                            peer.port() as u32,
+                        )
+                        .await
+                    {
+                        let mut stream = ch.into_stream();
+                        let _ = tokio::io::copy_bidirectional(&mut sock, &mut stream).await;
+                    }
+                });
+            }
+        });
+        self.forwards.insert(bound, task);
+        Ok(true)
+    }
+
+    async fn cancel_tcpip_forward(
+        &mut self,
+        _address: &str,
+        port: u32,
+        _s: &mut Session,
+    ) -> Result<bool, Self::Error> {
+        Ok(match self.forwards.remove(&port) {
+            Some(task) => {
+                task.abort();
+                true
+            }
+            None => false,
+        })
     }
 
     async fn pty_request(

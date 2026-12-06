@@ -9,6 +9,9 @@ import { useUpdaterStore } from '@/store/updater'
 import { NAV_ITEMS } from '@/lib/nav'
 import { IpCalcPage } from '@/pages/IpCalcPage'
 import { DnsPage } from '@/pages/DnsPage'
+import { IpLocationPage } from '@/pages/IpLocationPage'
+import { MonitorPage } from '@/pages/MonitorPage'
+import { DevToolsPage } from '@/pages/DevToolsPage'
 import { PingPortPage } from '@/pages/PingPortPage'
 import { ScannerPage } from '@/pages/ScannerPage'
 import { TracerPage } from '@/pages/TracerPage'
@@ -46,6 +49,9 @@ export function App(): JSX.Element {
     if (!item) return <SettingsPage />
     if (active === 'ipcalc') return <IpCalcPage />
     if (active === 'dns') return <DnsPage />
+    if (active === 'iplocation') return <IpLocationPage />
+    if (active === 'monitor') return <MonitorPage />
+    if (active === 'devtools') return <DevToolsPage />
     if (active === 'subdomains') return <SubdomainsPage />
     if (active === 'portscan') return <PortScannerPage />
     if (active === 'localports') return <LocalPortsPage />
@@ -64,7 +70,7 @@ export function App(): JSX.Element {
   return (
     <div className="h-full flex">
       <Sidebar />
-      <div className="flex-1 h-full flex flex-col">
+      <div className="flex-1 min-w-0 h-full flex flex-col">
         <UpdateBanner />
         {/* SSH-клиент сам управляет прокруткой внутри своих панелей (h-full,
             overflow-hidden на корне) — если дать ещё и overflow-y-auto тут,

@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { Globe, Network } from 'lucide-react'
 import { NAV_ITEMS, SETTINGS_ITEM, type NavItem } from '@/lib/nav'
 import { useNavStore } from '@/store/nav'
+import { useMonitorStore } from '@/store/monitor'
 import { PulseTrace } from '@/components/ui'
 import logo from '../assets/logo.png'
 import type { NetAddresses } from '@shared/netinfo-types'
@@ -15,6 +16,12 @@ export function Sidebar(): JSX.Element {
   const tagline = t('app.tagline')
 
   const [addr, setAddr] = useState<NetAddresses | null>(null)
+  // Мониторинг работает в фоне: упавшие цели видны в меню из любого раздела.
+  const monitorDown = useMonitorStore((s) => s.monitors.filter((m) => m.live.health === 'down').length)
+  const initMonitor = useMonitorStore((s) => s.init)
+  useEffect(() => {
+    if (window.netpulse?.monitor) void initMonitor()
+  }, [initMonitor])
 
   useEffect(() => {
     let alive = true
@@ -54,6 +61,14 @@ export function Sidebar(): JSX.Element {
         )}
         <Icon size={17} strokeWidth={2} className="shrink-0" />
         <span>{t(`nav.${item.labelKey}`)}</span>
+        {item.id === 'monitor' && monitorDown > 0 && (
+          <span
+            className="ml-auto min-w-[18px] h-[18px] px-1 rounded-full bg-danger text-white text-[10px] font-semibold flex items-center justify-center tabular-nums"
+            title={t('monitor.summaryDown', { count: monitorDown })}
+          >
+            {monitorDown}
+          </span>
+        )}
       </button>
     )
   }

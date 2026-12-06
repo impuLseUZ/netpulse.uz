@@ -13,10 +13,11 @@
  */
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Terminal, Wifi, WifiOff, Loader, X, ServerCrash, FolderOpen, LayoutGrid } from 'lucide-react'
+import { Terminal, Wifi, WifiOff, Loader, X, ServerCrash, FolderOpen, LayoutGrid, Cable } from 'lucide-react'
 import { useSshStore } from '@/store/ssh'
 import { SshTerminal } from '@/components/SshTerminal'
 import { SftpBrowser } from '@/components/SftpBrowser'
+import { TunnelsPanel } from '@/components/ssh/TunnelsPanel'
 import { SshProfileForm } from '@/components/SshProfileForm'
 import { SshPasswordPrompt, type PasswordConnectResult } from '@/components/SshPasswordPrompt'
 import { SshHostKeyPrompt } from '@/components/SshHostKeyPrompt'
@@ -25,7 +26,7 @@ import type { SshHostKeyEvent } from '@shared/ssh-types'
 import { Button, Pill } from '@/components/ui'
 import type { SshProfile, SshProfilePublic, SshSessionStatus } from '@shared/ssh-types'
 
-type SessionView = 'terminal' | 'sftp'
+type SessionView = 'terminal' | 'sftp' | 'tunnels'
 
 // ── Иконка статуса ──────────────────────────────────────────────────────────
 
@@ -209,6 +210,12 @@ export function SshPage(): JSX.Element {
                 {t('ssh.viewFiles')}
               </span>
             </Pill>
+            <Pill active={activeView === 'tunnels'} onClick={() => setView(activeSess.sessionId, 'tunnels')}>
+              <span className="inline-flex items-center gap-1.5">
+                <Cable size={13} />
+                {t('ssh.viewTunnels')}
+              </span>
+            </Pill>
           </div>
         )}
 
@@ -293,6 +300,15 @@ export function SshPage(): JSX.Element {
                     serverLabel={sess.label}
                     active={isActive && view === 'sftp'}
                     osId={profiles.find((pr) => pr.id === sess.profileId)?.osId}
+                  />
+                )}
+
+                {/* Туннели — монтируются по переключению; сами туннели живут в бэкенде */}
+                {view === 'tunnels' && sess.status === 'connected' && (
+                  <TunnelsPanel
+                    sessionId={sess.sessionId}
+                    profile={profiles.find((pr) => pr.id === sess.profileId)}
+                    active={isActive && view === 'tunnels'}
                   />
                 )}
               </div>

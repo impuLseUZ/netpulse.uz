@@ -40,6 +40,48 @@ export type SshProfilePublic = Omit<SshProfile, 'password' | 'privateKey'> & {
   hasPassword: boolean
   /** ОС сервера (`ubuntu`, `debian`, `macos`…) — бэкенд определяет после подключения. */
   osId?: string
+  /** Сохранённые SSH-туннели профиля. */
+  tunnels?: TunnelSpec[]
+}
+
+/** local = `ssh -L`, remote = `ssh -R`, dynamic = `ssh -D` (SOCKS5). */
+export type TunnelKind = 'local' | 'remote' | 'dynamic'
+
+export interface TunnelSpec {
+  id: string
+  kind: TunnelKind
+  /** local/dynamic — адрес на этом компьютере; remote — на сервере. */
+  bindHost: string
+  /** 0 — выбрать свободный автоматически. */
+  bindPort: number
+  /** local — адрес с точки зрения сервера; remote — с точки зрения этого компьютера. */
+  targetHost: string
+  targetPort: number
+  label?: string
+  autoStart: boolean
+}
+
+export interface TunnelStatus {
+  id: string
+  kind: TunnelKind
+  bindHost: string
+  boundPort: number
+  targetHost: string
+  targetPort: number
+  label?: string
+  activeConnections: number
+  totalConnections: number
+  bytesSent: number
+  bytesReceived: number
+  lastError?: string
+  startedAt: number
+}
+
+/** Событие `ssh:tunnels`: список туннелей сессии изменился (или автозапуск не удался). */
+export interface TunnelsChangedEvent {
+  sessionId: string
+  tunnelId?: string
+  error?: string
 }
 
 /** Команда подключения из renderer в main. */

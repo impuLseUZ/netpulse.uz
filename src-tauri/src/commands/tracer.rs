@@ -65,6 +65,9 @@ pub struct TraceHop {
     pub max: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub jitter: Option<f64>,
+    /// Стандартное отклонение задержки (как StDev в mtr), мс.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stdev: Option<f64>,
     pub loss_percent: u32,
     pub sent: u32,
     pub received: u32,
@@ -118,6 +121,12 @@ impl HopState {
         let avg = (!t.is_empty()).then(|| round1(t.iter().sum::<f64>() / t.len() as f64));
         let jitter =
             (self.jitter_count > 0).then(|| round1(self.jitter_acc / f64::from(self.jitter_count)));
+        // Выборочное СКО по сохранённой истории (как в mtr: нужно хотя бы 2 ответа).
+        let stdev = (t.len() >= 2).then(|| {
+            let mean = t.iter().sum::<f64>() / t.len() as f64;
+            let var = t.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (t.len() - 1) as f64;
+            round1(var.sqrt())
+        });
         let loss = if self.sent > 0 {
             ((f64::from(self.sent - self.received) / f64::from(self.sent)) * 100.0).round() as u32
         } else {
@@ -132,6 +141,7 @@ impl HopState {
             avg,
             max,
             jitter,
+            stdev,
             loss_percent: loss,
             sent: self.sent,
             received: self.received,
@@ -394,6 +404,8 @@ mod tests {
         );
         // |14-10| + |12-14| = 6 → 6/2 = 3
         assert_eq!(h.jitter, Some(3.0));
+        // 10, 14, 12: среднее 12, (4+4+0)/2 = 4 → √4 = 2
+        assert_eq!(h.stdev, Some(2.0));
     }
 
     #[test]

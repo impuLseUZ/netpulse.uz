@@ -745,3 +745,237 @@ fn os_detected_after_connect_and_kept_on_edit() {
         .get("osId")
         .is_none());
 }
+
+/// TCP-эхо на 127.0.0.1 — «сервис», до которого идут туннели.
+fn echo_server() -> u16 {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut s = s;
+                let mut r = s.try_clone().unwrap();
+                let _ = std::io::copy(&mut r, &mut s);
+            });
+        }
+    });
+    port
+}
+
+fn roundtrip(stream: &mut std::net::TcpStream, msg: &[u8]) -> Vec<u8> {
+    use std::io::{Read, Write};
+    stream.set_read_timeout(Some(T)).unwrap();
+    stream.write_all(msg).unwrap();
+    let mut buf = vec![0u8; msg.len()];
+    stream.read_exact(&mut buf).unwrap();
+    buf
+}
+
+fn tunnel(list: &Value, id: &str) -> Value {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == id)
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+#[test]
+fn tunnels_local_socks_remote_autostart_and_stop() {
+    use std::io::{Read, Write};
+    let dir = test_dir("ssh-tunnels");
+    let srv = ssh_test_server::start(dir.join("srv"));
+    let (app, w) = app_in(&dir.join("app"));
+    let status = events(&app, "ssh:status");
+    let tun_events = events(&app, "ssh:tunnels");
+    auto_trust(&app, &w);
+    let echo = echo_server();
+
+    invoke(
+        &w,
+        "ssh_save_profile",
+        profile(srv.port, "pt", "password", Some("secret"), None),
+    )
+    .unwrap();
+    let saved = invoke(
+        &w,
+        "ssh_save_tunnels",
+        json!({ "query": { "profileId": "pt", "tunnels": [
+            { "id": "db", "kind": "local", "bindHost": "127.0.0.1", "bindPort": 0,
+              "targetHost": "127.0.0.1", "targetPort": echo, "label": "Echo", "autoStart": true }
+        ] } }),
+    )
+    .unwrap();
+    assert_eq!(saved["tunnels"][0]["label"], "Echo");
+    // Некорректный туннель не сохраняется.
+    let bad = invoke(
+        &w,
+        "ssh_save_tunnels",
+        json!({ "query": { "profileId": "pt", "tunnels": [
+            { "id": "x", "kind": "local", "bindHost": "127.0.0.1", "bindPort": 1, "targetHost": "", "targetPort": 0 } ] } }),
+    )
+    .unwrap_err();
+    assert_eq!(bad["code"], "E_INVALID_INPUT");
+    // Правка профиля формой не стирает туннели.
+    let edited = invoke(
+        &w,
+        "ssh_save_profile",
+        profile(srv.port, "pt", "password", Some("secret"), None),
+    )
+    .unwrap();
+    assert_eq!(edited["tunnels"].as_array().unwrap().len(), 1);
+
+    invoke(
+        &w,
+        "ssh_connect",
+        json!({ "query": { "sessionId": "st", "profileId": "pt" } }),
+    )
+    .unwrap();
+    wait_for(&status, T, status_for("st", "connected"));
+    wait_for(&tun_events, T, |e| e["sessionId"] == "st");
+
+    // 1. Автозапущенный -L.
+    let list = invoke(
+        &w,
+        "ssh_tunnel_list",
+        json!({ "query": { "sessionId": "st" } }),
+    )
+    .unwrap();
+    let db = tunnel(&list, "db");
+    let local_port = db["boundPort"].as_u64().unwrap() as u16;
+    assert!(local_port > 0);
+    let mut s = std::net::TcpStream::connect(("127.0.0.1", local_port)).unwrap();
+    assert_eq!(roundtrip(&mut s, b"hello over -L"), b"hello over -L");
+
+    // 2. SOCKS5 (-D) до эхо-сервера по имени localhost.
+    let socks = invoke(
+        &w,
+        "ssh_tunnel_start",
+        json!({ "query": { "sessionId": "st", "spec": { "id": "socks", "kind": "dynamic", "bindHost": "127.0.0.1", "bindPort": 0 } } }),
+    )
+    .unwrap();
+    let socks_port = socks["boundPort"].as_u64().unwrap() as u16;
+    let mut c = std::net::TcpStream::connect(("127.0.0.1", socks_port)).unwrap();
+    c.set_read_timeout(Some(T)).unwrap();
+    c.write_all(&[5, 1, 0]).unwrap();
+    let mut greet = [0u8; 2];
+    c.read_exact(&mut greet).unwrap();
+    assert_eq!(greet, [5, 0]);
+    let mut req = vec![5, 1, 0, 3, 9];
+    req.extend_from_slice(b"127.0.0.1");
+    req.extend_from_slice(&echo.to_be_bytes());
+    c.write_all(&req).unwrap();
+    let mut rep = [0u8; 10];
+    c.read_exact(&mut rep).unwrap();
+    assert_eq!(rep[1], 0, "SOCKS CONNECT succeeded");
+    assert_eq!(roundtrip(&mut c, b"via socks"), b"via socks");
+
+    // 3. -R: порт на сервере → эхо на этом компьютере.
+    let remote = invoke(
+        &w,
+        "ssh_tunnel_start",
+        json!({ "query": { "sessionId": "st", "spec": { "id": "rev", "kind": "remote", "bindHost": "127.0.0.1", "bindPort": 0,
+                                                        "targetHost": "127.0.0.1", "targetPort": echo } } }),
+    )
+    .unwrap();
+    let server_port = remote["boundPort"].as_u64().unwrap() as u16;
+    assert!(server_port > 0);
+    let mut r = std::net::TcpStream::connect(("127.0.0.1", server_port)).unwrap();
+    assert_eq!(roundtrip(&mut r, b"back through -R"), b"back through -R");
+
+    // 4. Ошибки: сервер запрещает внешний адрес, локальный порт занят, повторный id.
+    let denied = invoke(
+        &w,
+        "ssh_tunnel_start",
+        json!({ "query": { "sessionId": "st", "spec": { "id": "rev2", "kind": "remote", "bindHost": "0.0.0.0", "bindPort": 0,
+                                                        "targetHost": "127.0.0.1", "targetPort": echo } } }),
+    )
+    .unwrap_err();
+    assert_eq!(denied["code"], "E_FORWARD_DENIED");
+    let busy = invoke(
+        &w,
+        "ssh_tunnel_start",
+        json!({ "query": { "sessionId": "st", "spec": { "id": "busy", "kind": "local", "bindHost": "127.0.0.1", "bindPort": local_port,
+                                                        "targetHost": "127.0.0.1", "targetPort": echo } } }),
+    )
+    .unwrap_err();
+    assert_eq!(busy["code"], "E_PORT_BUSY");
+    let dup = invoke(
+        &w,
+        "ssh_tunnel_start",
+        json!({ "query": { "sessionId": "st", "spec": { "id": "db", "kind": "local", "bindHost": "127.0.0.1", "bindPort": 0,
+                                                        "targetHost": "127.0.0.1", "targetPort": echo } } }),
+    )
+    .unwrap_err();
+    assert_eq!(dup["code"], "E_BUSY");
+
+    // 5. Статистика.
+    let list = invoke(
+        &w,
+        "ssh_tunnel_list",
+        json!({ "query": { "sessionId": "st" } }),
+    )
+    .unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 3);
+    let db = tunnel(&list, "db");
+    assert!(db["bytesSent"].as_u64().unwrap() >= 13);
+    assert!(db["bytesReceived"].as_u64().unwrap() >= 13);
+    assert_eq!(db["totalConnections"], 1);
+    assert_eq!(db["activeConnections"], 1);
+    assert!(tunnel(&list, "rev")["bytesReceived"].as_u64().unwrap() >= 15);
+
+    // 6. Остановка: соединения рвутся, порт закрывается.
+    assert_eq!(
+        invoke(
+            &w,
+            "ssh_tunnel_stop",
+            json!({ "query": { "sessionId": "st", "tunnelId": "db" } })
+        )
+        .unwrap(),
+        true
+    );
+    let mut buf = [0u8; 4];
+    let n = s.read(&mut buf).unwrap_or(0);
+    assert_eq!(n, 0, "existing connection closed on stop");
+    assert!(std::net::TcpStream::connect(("127.0.0.1", local_port)).is_err());
+    invoke(
+        &w,
+        "ssh_tunnel_stop",
+        json!({ "query": { "sessionId": "st", "tunnelId": "rev" } }),
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    // Сервер перестал слушать проброшенный порт.
+    assert!(std::net::TcpStream::connect(("127.0.0.1", server_port))
+        .map(|mut s| {
+            s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let _ = s.write_all(b"x");
+            let mut b = [0u8; 1];
+            s.read(&mut b).unwrap_or(0) == 0
+        })
+        .unwrap_or(true));
+
+    // 7. Отключение сессии гасит оставшиеся туннели.
+    invoke(
+        &w,
+        "ssh_disconnect",
+        json!({ "query": { "sessionId": "st" } }),
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(std::net::TcpStream::connect(("127.0.0.1", socks_port)).is_err());
+    let list = invoke(
+        &w,
+        "ssh_tunnel_list",
+        json!({ "query": { "sessionId": "st" } }),
+    )
+    .unwrap();
+    assert!(list.as_array().unwrap().is_empty());
+    let err = invoke(
+        &w,
+        "ssh_tunnel_start",
+        json!({ "query": { "sessionId": "st", "spec": { "id": "late", "kind": "dynamic", "bindHost": "127.0.0.1", "bindPort": 0 } } }),
+    )
+    .unwrap_err();
+    assert_eq!(err["code"], "E_NOT_CONNECTED");
+}

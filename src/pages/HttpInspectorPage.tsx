@@ -14,16 +14,19 @@
  */
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { useTranslation } from 'react-i18next'
-import { AlertCircle, FilePlus2, Import, Loader2, Send, Square, Terminal, Webhook, X } from 'lucide-react'
+import { AlertCircle, FilePlus2, Import, Layers, Loader2, Save, Send, Settings2, Square, Terminal, Webhook, X } from 'lucide-react'
 import type { HttpMethod } from '@shared/httpinspect-types'
 import { Button, Modal } from '@/components/ui'
 import { cn } from '@/lib/cn'
-import { useHttpInspectStore } from '@/store/httpinspect'
+import { activeEnv, missingVars, useHttpInspectStore } from '@/store/httpinspect'
 import { emptyDraft, METHOD_COLOR, METHODS } from '@/components/http/model'
 import { looksLikeCurl, parseCurl, toCurl } from '@/components/http/curl'
 import { RequestEditor, type RequestTab } from '@/components/http/RequestEditor'
 import { ResponseView } from '@/components/http/ResponseView'
 import { HistoryPanel } from '@/components/http/HistoryPanel'
+import { CollectionsPanel } from '@/components/http/CollectionsPanel'
+import { EnvironmentsModal } from '@/components/http/EnvironmentsModal'
+import { applyEnv, envValues, usedVars } from '@/components/http/env'
 
 const SPLIT_KEY = 'netpulse.http.split'
 
@@ -46,6 +49,48 @@ export function HttpInspectorPage(): JSX.Element {
   const { t } = useTranslation()
   const { draft, response, error, loading, history, setDraft, replaceDraft, send, cancel, removeHistory, clearHistory } =
     useHttpInspectStore()
+  const { doc, docLoaded, current, loadDoc, saveRequest, saveDoc, setActiveEnv } = useHttpInspectStore()
+  const [side, setSide] = useState<'collections' | 'history'>('collections')
+  const [envOpen, setEnvOpen] = useState(false)
+  const [saveOpen, setSaveOpen] = useState(false)
+  const [saveName, setSaveName] = useState('')
+  const [saveCol, setSaveCol] = useState('')
+  const [saveError, setSaveError] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!docLoaded) void loadDoc()
+  }, [docLoaded, loadDoc])
+
+  const env = activeEnv(doc)
+  const vars = usedVars(draft)
+  const missing = missingVars(draft, doc)
+  const currentName = current
+    ? doc.collections.find((c) => c.id === current.collectionId)?.requests.find((r) => r.id === current.requestId)?.name
+    : undefined
+
+  /** Ctrl+S / кнопка: обновить открытый запрос или спросить, куда сохранить. */
+  const quickSave = useCallback(async () => {
+    const st = useHttpInspectStore.getState()
+    if (st.current) {
+      const err = await st.saveRequest()
+      if (err) setNotice({ text: err, tone: 'danger' })
+      else {
+        setNotice({ text: t('httpinspect.col.saved'), tone: 'ok' })
+        window.setTimeout(() => setNotice(null), 2000)
+      }
+      return
+    }
+    let path = '/'
+    try {
+      path = new URL(st.draft.url.replace(/{{[^}]+}}/g, 'x')).pathname
+    } catch {
+      /* адрес ещё неполный */
+    }
+    setSaveName(`${st.draft.method} ${path}`.slice(0, 80))
+    setSaveCol(st.doc.collections[0]?.id ?? '__new')
+    setSaveError(null)
+    setSaveOpen(true)
+  }, [t])
   const [tab, setTab] = useState<RequestTab>('params')
   const [notice, setNotice] = useState<{ text: string; tone: 'ok' | 'danger' } | null>(null)
   const [curlOpen, setCurlOpen] = useState(false)
@@ -75,11 +120,14 @@ export function HttpInspectorPage(): JSX.Element {
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
         e.preventDefault()
         void send()
+      } else if ((e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'ы' || e.code === 'KeyS')) {
+        e.preventDefault()
+        void quickSave()
       } else if (e.key === 'Escape' && useHttpInspectStore.getState().loading) cancel()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [send, cancel])
+  }, [send, cancel, quickSave])
 
   // Секундомер, пока запрос в полёте.
   useEffect(() => {
@@ -138,28 +186,83 @@ export function HttpInspectorPage(): JSX.Element {
 
   return (
     <div className="h-full flex min-h-0">
-      <HistoryPanel
-        entries={history}
-        activeUrl={draft.url}
-        onPick={(e) => replaceDraft({ ...emptyDraft(), ...e.draft })}
-        onRemove={removeHistory}
-        onClear={clearHistory}
-      />
+      <aside className="w-64 shrink-0 border-r border-border bg-surface/40 flex flex-col min-h-0">
+        <div role="tablist" className="h-11 px-2 flex items-center gap-1 border-b border-border shrink-0">
+          {(['collections', 'history'] as const).map((k) => (
+            <button
+              key={k}
+              role="tab"
+              aria-selected={side === k}
+              onClick={() => setSide(k)}
+              className={cn(
+                'h-7 px-2.5 rounded-control text-xs font-medium flex items-center gap-1.5',
+                side === k ? 'bg-accent/12 text-accent' : 'text-muted hover:text-fg hover:bg-surface-2'
+              )}
+            >
+              {t(k === 'collections' ? 'httpinspect.col.title' : 'httpinspect.history.title')}
+              {k === 'history' && history.length > 0 && <span className="text-[10px] tabular-nums opacity-70">{history.length}</span>}
+            </button>
+          ))}
+        </div>
+        {side === 'collections' ? (
+          <CollectionsPanel />
+        ) : (
+          <HistoryPanel
+            entries={history}
+            activeUrl={draft.url}
+            onPick={(e) => replaceDraft({ ...emptyDraft(), ...e.draft })}
+            onRemove={removeHistory}
+            onClear={clearHistory}
+          />
+        )}
+      </aside>
 
       <div className="flex-1 min-w-0 flex flex-col">
         {/* ── Заголовок раздела ── */}
         <div className="h-11 px-4 flex items-center gap-2 border-b border-border shrink-0">
           <Webhook size={16} className="text-accent" />
           <h2 className="text-sm font-semibold tracking-tight whitespace-nowrap">{t('nav.httpinspect')}</h2>
+          {currentName && (
+            <span className="text-xs text-muted truncate min-w-0" title={currentName}>
+              / {currentName}
+            </span>
+          )}
           {notice && (
             <span className={cn('ml-3 text-[11px] truncate min-w-0', notice.tone === 'ok' ? 'text-ok' : 'text-danger')}>{notice.text}</span>
           )}
           <div className="ml-auto flex items-center gap-1 shrink-0">
+            <div className="flex items-center h-8 rounded-control border border-border bg-surface-2 mr-1">
+              <Layers size={13} className="ml-2 text-muted" />
+              <select
+                value={doc.activeEnvironment ?? ''}
+                onChange={(e) => void setActiveEnv(e.target.value || undefined)}
+                aria-label={t('httpinspect.env.select')}
+                className="h-full pl-1.5 pr-1 bg-transparent text-xs outline-none cursor-pointer max-w-[140px]"
+              >
+                <option value="">{t('httpinspect.env.noEnv')}</option>
+                {doc.environments.map((e) => (
+                  <option key={e.id} value={e.id}>
+                    {e.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                onClick={() => setEnvOpen(true)}
+                className="h-full px-1.5 border-l border-border text-muted hover:text-fg"
+                title={t('httpinspect.env.title')}
+                aria-label={t('httpinspect.env.title')}
+              >
+                <Settings2 size={13} />
+              </button>
+            </div>
+            <Button variant="ghost" size="sm" title={`${t('httpinspect.col.save')} (Ctrl+S)`} onClick={() => void quickSave()} disabled={!draft.url.trim()}>
+              <Save size={13} /> <span className="hidden xl:inline">{t('httpinspect.col.save')}</span>
+            </Button>
             <Button variant="ghost" size="sm" title={t('httpinspect.curl.import')} onClick={() => (setCurlText(''), setCurlError(null), setCurlOpen(true))}>
-              <Import size={13} /> <span className="hidden lg:inline">{t('httpinspect.curl.import')}</span>
+              <Import size={13} /> <span className="hidden 2xl:inline">{t('httpinspect.curl.import')}</span>
             </Button>
             <Button variant="ghost" size="sm" title={t('httpinspect.curl.copy')} onClick={copyCurl} disabled={!draft.url.trim()}>
-              <Terminal size={13} /> <span className="hidden lg:inline">{t('httpinspect.curl.copy')}</span>
+              <Terminal size={13} /> <span className="hidden 2xl:inline">{t('httpinspect.curl.copy')}</span>
             </Button>
             <Button
               variant="ghost"
@@ -172,7 +275,7 @@ export function HttpInspectorPage(): JSX.Element {
                 urlRef.current?.focus()
               }}
             >
-              <FilePlus2 size={13} /> <span className="hidden lg:inline">{t('httpinspect.newRequest')}</span>
+              <FilePlus2 size={13} /> <span className="hidden 2xl:inline">{t('httpinspect.newRequest')}</span>
             </Button>
           </div>
         </div>
@@ -231,6 +334,26 @@ export function HttpInspectorPage(): JSX.Element {
           </div>
         </div>
 
+        {/* Переменные окружения, использованные в запросе */}
+        {vars.length > 0 && (
+          <div className="px-4 pb-2 -mt-1 flex items-center gap-1.5 flex-wrap text-[11px] shrink-0">
+            <span className="text-muted">{env ? t('httpinspect.env.using', { name: env.name }) : t('httpinspect.env.noEnvActive')}</span>
+            {vars.map((v) => {
+              const ok = !missing.includes(v)
+              return (
+                <button
+                  key={v}
+                  onClick={() => setEnvOpen(true)}
+                  title={ok ? t('httpinspect.env.defined') : t('httpinspect.env.undefined')}
+                  className={cn('px-1.5 py-0.5 rounded font-mono', ok ? 'bg-ok/10 text-ok' : 'bg-danger/10 text-danger')}
+                >
+                  {`{{${v}}}`}
+                </button>
+              )
+            })}
+          </div>
+        )}
+
         {/* ── Запрос / ответ ── */}
         <div ref={bodyRef} className="flex-1 min-h-0 flex flex-col">
           <div style={{ height: split }} className="shrink-0 min-h-0">
@@ -268,7 +391,7 @@ export function HttpInspectorPage(): JSX.Element {
 
             {response ? (
               <div className={cn('flex-1 min-h-0 transition-opacity', loading && 'opacity-50 pointer-events-none')}>
-                <ResponseView r={response} requestUrl={draft.url} />
+                <ResponseView r={response} requestUrl={applyEnv(draft, envValues(env)).url} />
               </div>
             ) : loading ? (
               <div className="flex-1 flex flex-col items-center justify-center gap-3 text-muted">
@@ -337,6 +460,73 @@ export function HttpInspectorPage(): JSX.Element {
           className="w-full px-3 py-2 rounded-control bg-surface-2 border border-border text-xs font-mono outline-none focus:border-accent focus:shadow-focus-ring resize-none"
         />
         {curlError && <p className="text-xs text-danger mt-1.5">{curlError}</p>}
+      </Modal>
+
+      <EnvironmentsModal open={envOpen} onClose={() => setEnvOpen(false)} />
+
+      <Modal
+        open={saveOpen}
+        onClose={() => setSaveOpen(false)}
+        title={t('httpinspect.col.saveTitle')}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setSaveOpen(false)}>
+              {t('httpinspect.cancel')}
+            </Button>
+            <Button
+              variant="primary"
+              disabled={!saveName.trim() || !saveCol.trim()}
+              onClick={async () => {
+                let colId = saveCol
+                if (saveCol === '__new' || !doc.collections.some((c) => c.id === saveCol)) {
+                  // Новая коллекция — сначала создаём её.
+                  colId = `col${Date.now().toString(36)}`
+                  const name = saveCol === '__new' ? t('httpinspect.col.defaultName') : saveCol
+                  const err = await saveDoc({ ...doc, collections: [...doc.collections, { id: colId, name, requests: [] }] })
+                  if (err) return setSaveError(err)
+                }
+                const err = await saveRequest({ collectionId: colId, name: saveName })
+                if (err) setSaveError(err)
+                else {
+                  setSaveOpen(false)
+                  setSide('collections')
+                  flash(t('httpinspect.col.saved'))
+                }
+              }}
+            >
+              <Save size={14} /> {t('httpinspect.col.save')}
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <label className="block">
+            <span className="text-[11px] text-muted mb-1 block">{t('httpinspect.col.requestName')}</span>
+            <input
+              value={saveName}
+              onChange={(e) => setSaveName(e.target.value)}
+              autoFocus
+              className="w-full h-9 px-3 rounded-control bg-surface-2 border border-border text-sm outline-none focus:border-accent"
+            />
+          </label>
+          <label className="block">
+            <span className="text-[11px] text-muted mb-1 block">{t('httpinspect.col.collection')}</span>
+            <select
+              value={saveCol}
+              onChange={(e) => setSaveCol(e.target.value)}
+              className="w-full h-9 px-2 rounded-control bg-surface-2 border border-border text-sm outline-none focus:border-accent"
+            >
+              {doc.collections.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+              <option value="__new">+ {t('httpinspect.col.newCollection')}</option>
+            </select>
+          </label>
+          <p className="text-[11px] text-muted">{t('httpinspect.col.secretsNote')}</p>
+          {saveError && <p className="text-xs text-danger">{saveError}</p>}
+        </div>
       </Modal>
     </div>
   )

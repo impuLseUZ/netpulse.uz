@@ -1,6 +1,8 @@
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Play, Square, Radar, Download, FileJson } from 'lucide-react'
+import { Play, Square, Radar, Download, FileJson, Power } from 'lucide-react'
+import type { WolDevice } from '@shared/wol-types'
+import { WolPanel } from '@/components/wol/WolPanel'
 import { useScannerStore } from '@/store/scanner'
 import { exportCsv, exportJson } from '@/lib/export'
 import { ipv4ToInt } from '@shared/ipv4'
@@ -35,11 +37,30 @@ export function ScannerPage(): JSX.Element {
       .sort((a, b) => ipv4ToInt(a.ip) - ipv4ToInt(b.ip))
   }, [hosts])
 
+  // Wake-on-LAN: панель устройств; хост с MAC можно добавить в один клик.
+  const [wolOpen, setWolOpen] = useState(false)
+  const [wolDraft, setWolDraft] = useState<Partial<WolDevice> | null>(null)
+
   const pct = progress && progress.total > 0 ? Math.round((progress.scanned / progress.total) * 100) : 0
 
   return (
     <PageContainer maxWidth="max-w-5xl">
-      <PageHeader icon={Radar} title={t('nav.scanner')} />
+      <PageHeader
+        icon={Radar}
+        title={t('nav.scanner')}
+        meta={
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              setWolDraft(null)
+              setWolOpen(true)
+            }}
+          >
+            <Power size={13} /> Wake-on-LAN
+          </Button>
+        }
+      />
 
       <div className="flex gap-2 mb-4">
         <Input
@@ -98,6 +119,7 @@ export function ScannerPage(): JSX.Element {
                   <TH>{t('scanner.mac')}</TH>
                   <TH>{t('scanner.vendor')}</TH>
                   <TH className="text-right">ms</TH>
+                  <TH className="w-10"><span className="sr-only">Wake-on-LAN</span></TH>
                 </tr>
               </THead>
               <tbody className="font-mono tabular-nums">
@@ -113,6 +135,21 @@ export function ScannerPage(): JSX.Element {
                     <TD className="text-muted">{h.mac ?? '—'}</TD>
                     <TD className="text-muted">{h.vendor ?? '—'}</TD>
                     <TD className="text-right">{h.timeMs ?? ''}</TD>
+                    <TD className="text-right">
+                      {h.mac && (
+                        <button
+                          onClick={() => {
+                            setWolDraft({ name: h.hostname ?? h.vendor ?? h.ip, mac: h.mac })
+                            setWolOpen(true)
+                          }}
+                          title={t('wol.addFromScan')}
+                          aria-label={t('wol.addFromScan')}
+                          className="p-1 rounded text-muted hover:text-accent hover:bg-surface-2"
+                        >
+                          <Power size={13} />
+                        </button>
+                      )}
+                    </TD>
                   </TR>
                 ))}
               </tbody>
@@ -124,6 +161,7 @@ export function ScannerPage(): JSX.Element {
       {!running && progress?.done && list.length === 0 && (
         <EmptyState icon={Radar} title={t('scanner.nothingFound')} />
       )}
+      <WolPanel open={wolOpen} onClose={() => setWolOpen(false)} draft={wolDraft} />
     </PageContainer>
   )
 }
