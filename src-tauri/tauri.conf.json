@@ -27,7 +27,7 @@
         "default-src": "'self'",
         "style-src": "'self' 'unsafe-inline'",
         "img-src": "'self' data:",
-        "connect-src": "'self' ipc: http://ipc.localhost https://speed.cloudflare.com https://*.speed.cloudflare.com https://www.google.com https://1.1.1.1 https://8.8.8.8 https://ajax.googleapis.com https://cdn.jsdelivr.net https://httpbin.org https://api.ipify.org http://ip-api.com"
+        "connect-src": "'self' ipc: http://ipc.localhost"
       },
       "dangerousDisableAssetCspModification": ["style-src"]
     }

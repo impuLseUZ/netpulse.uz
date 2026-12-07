@@ -23,7 +23,6 @@ import type {
 } from '@shared/pingport-types'
 import type { LocalSubnet, ScanHostEvent, ScanProgress, ScanQuery } from '@shared/scanner-types'
 import type { TraceRouteEvent, TraceSample, TraceStartQuery } from '@shared/trace-types'
-import type { NetworkInfo } from '@shared/speedtest-types'
 import type { NetAddresses } from '@shared/netinfo-types'
 import type {
   SshProfile,
@@ -157,10 +156,6 @@ export const netpulse = {
     stop: (sessionId: string): Promise<IpcResult<void>> => call('tracer_stop', { query: { sessionId } }),
     onRoute: (cb: (ev: TraceRouteEvent) => void): Unsubscribe => subscribe('tracer:route', cb),
     onSample: (cb: (ev: TraceSample) => void): Unsubscribe => subscribe('tracer:sample', cb)
-  },
-
-  speedtest: {
-    getNetworkInfo: (): Promise<IpcResult<NetworkInfo>> => call('speedtest_get_network_info')
   },
 
   netinfo: {

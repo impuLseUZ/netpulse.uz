@@ -17,7 +17,6 @@ pub mod portscanner;
 pub mod scanner;
 pub mod settings;
 pub mod sftp;
-pub mod speedtest;
 pub mod ssh;
 pub mod sshkeys;
 pub mod ssl;

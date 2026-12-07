@@ -1,7 +1,7 @@
 //! Живые сетевые проверки сетевых модулей против публичных хостов.
 //! Требуют интернет, поэтому `#[ignore]`: `cargo test -- --ignored`.
 
-use crate::commands::{dns, httpinspect, netinfo, speedtest, ssl, subdomains, whois};
+use crate::commands::{dns, httpinspect, netinfo, ssl, subdomains, whois};
 
 fn rt() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_multi_thread()
@@ -154,9 +154,6 @@ fn ip_sources_and_crt_sh() {
         let a = json(&netinfo::netinfo_get_addresses().await);
         println!("netinfo: {a}");
         assert!(a.get("local").is_some());
-        let n = json(&speedtest::speedtest_get_network_info().await.unwrap());
-        println!("speedtest info: {n}");
-        assert!(n["ip"].as_str().is_some());
 
         // crt.sh часто отвечает медленно/5xx — это штатный best-effort случай:
         // проверяем, что ошибка вернулась полем, а не паникой.

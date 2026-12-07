@@ -43,9 +43,6 @@ export const CHANNELS = {
     /** Событие main -> renderer: сэмпл для графика (TraceSample). */
     sampleEvent: "tracer:sample",
   },
-  speedtest: {
-    getNetworkInfo: "speedtest:getNetworkInfo",
-  },
   netinfo: {
     getAddresses: "netinfo:getAddresses",
   },
@@ -165,7 +162,6 @@ export type ChannelName =
   | (typeof CHANNELS.ping)[keyof typeof CHANNELS.ping]
   | (typeof CHANNELS.scanner)[keyof typeof CHANNELS.scanner]
   | (typeof CHANNELS.tracer)[keyof typeof CHANNELS.tracer]
-  | (typeof CHANNELS.speedtest)[keyof typeof CHANNELS.speedtest]
   | (typeof CHANNELS.netinfo)[keyof typeof CHANNELS.netinfo]
   | (typeof CHANNELS.updater)[keyof typeof CHANNELS.updater]
   | (typeof CHANNELS.ssh)[keyof typeof CHANNELS.ssh]

@@ -4,7 +4,6 @@ import {
   Calculator,
   Network,
   Globe,
-  Gauge,
   KeyRound,
   Terminal,
   Settings,
@@ -32,7 +31,6 @@ export type ModuleId =
   | 'portscan'
   | 'localports'
   | 'httpinspect'
-  | 'speedtest'
   | 'password'
   | 'sshkeys'
   | 'ssh'
@@ -57,7 +55,6 @@ export const NAV_ITEMS: NavItem[] = [
   { id: 'iplocation', labelKey: 'iplocation', icon: MapPin },
   { id: 'subdomains', labelKey: 'subdomains', icon: ListTree },
   { id: 'httpinspect', labelKey: 'httpinspect', icon: Webhook },
-  { id: 'speedtest', labelKey: 'speedtest', icon: Gauge },
   { id: 'password', labelKey: 'password', icon: KeyRound },
   { id: 'devtools', labelKey: 'devtools', icon: Wrench },
   { id: 'sshkeys', labelKey: 'sshkeys', icon: KeySquare },

@@ -61,7 +61,6 @@ pub fn app_builder<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             commands::subdomains::subdomains_start,
             commands::subdomains::subdomains_cancel,
             commands::netinfo::netinfo_get_addresses,
-            commands::speedtest::speedtest_get_network_info,
             commands::ping::ping_once,
             commands::ping::ping_check_ports,
             commands::ping::ping_start_continuous,
