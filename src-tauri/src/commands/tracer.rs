@@ -26,8 +26,8 @@ use super::scanner::reverse_dns;
 use super::settings::SettingsState;
 use crate::adapters::platform::traceroute_args;
 use crate::adapters::trace_parse::parse_trace_output;
-use crate::error::AppResult;
-use crate::icmp::{trace_raw, PingMethod, PingProbe};
+use crate::error::{AppError, AppResult};
+use crate::icmp::{trace_raw, PingMethod, PingProbe, RawHop};
 use crate::net::system_resolver;
 use crate::proc;
 use crate::sessions::TaskRegistry;
@@ -172,8 +172,30 @@ struct Route {
     method: PingMethod,
 }
 
-/// Raw-маршрут; `None` — нет прав, цель не резолвится или нет ни одного ответа.
-async fn build_raw(target: &str, max_hops: u32, timeout: Duration) -> Option<Route> {
+impl Route {
+    fn from_raw(hops: Vec<RawHop>, method: PingMethod) -> Self {
+        Self {
+            hops: hops.into_iter().map(|h| (h.hop, h.ip)).collect(),
+            method,
+        }
+    }
+
+    fn answered(&self) -> usize {
+        self.hops.iter().filter(|(_, ip)| ip.is_some()).count()
+    }
+}
+
+/// Ответил ли хоть один промежуточный узел. Если ответила только цель, а маршрут
+/// длиннее одного хопа, Time Exceeded почти наверняка отбросил брандмауэр (Windows по
+/// умолчанию не пропускает ICMPv4 Time Exceeded к raw-сокетам), а не маршрутизаторы.
+fn has_transit_replies(hops: &[(u32, Option<String>)]) -> bool {
+    hops.len() <= 1 || hops[..hops.len() - 1].iter().any(|(_, ip)| ip.is_some())
+}
+
+/// Маршрут без внешних процессов: на Windows — ICMP API (как `tracert`), иначе или при
+/// неудаче — raw-сокеты. `None` — нет прав/поддержки, цель не резолвится в IPv4 или
+/// не пришло ни одного ответа.
+async fn build_native(target: &str, max_hops: u32, timeout: Duration) -> Option<Route> {
     let ip: IpAddr = match target.parse::<IpAddr>() {
         Ok(ip) => ip,
         Err(_) => tokio::net::lookup_host((target, 0))
@@ -182,19 +204,26 @@ async fn build_raw(target: &str, max_hops: u32, timeout: Duration) -> Option<Rou
             .map(|a| a.ip())
             .find(IpAddr::is_ipv4)?,
     };
-    if !ip.is_ipv4() {
+    let IpAddr::V4(v4) = ip else {
         return None;
-    }
+    };
     // Защитный предел, как guard в исходнике.
     let guard =
         Duration::from_millis(u64::from(max_hops) * (timeout.as_millis() as u64 + 200) + 2000);
+
+    #[cfg(windows)]
+    if let Ok(Some(hops)) =
+        tokio::time::timeout(guard, crate::icmp::trace_icmp_api(v4, max_hops, timeout)).await
+    {
+        return Some(Route::from_raw(hops, PingMethod::Api));
+    }
+    #[cfg(not(windows))]
+    let _ = v4;
+
     let hops = tokio::time::timeout(guard, trace_raw(ip, max_hops, timeout))
         .await
         .ok()??;
-    Some(Route {
-        hops: hops.into_iter().map(|h| (h.hop, h.ip)).collect(),
-        method: PingMethod::Raw,
-    })
+    Some(Route::from_raw(hops, PingMethod::Raw))
 }
 
 async fn build_system(target: &str, max_hops: u32, timeout: Duration) -> Route {
@@ -212,13 +241,44 @@ async fn build_system(target: &str, max_hops: u32, timeout: Duration) -> Route {
     }
 }
 
+/// Домен, которого нет в DNS, иначе дал бы пустой маршрут без объяснений.
+async fn ensure_resolvable(target: &str) -> AppResult<()> {
+    if target.parse::<IpAddr>().is_ok() {
+        return Ok(());
+    }
+    let found = tokio::time::timeout(Duration::from_secs(8), tokio::net::lookup_host((target, 0)))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .is_some_and(|mut addrs| addrs.next().is_some());
+    if found {
+        Ok(())
+    } else {
+        Err(AppError::new(
+            "E_DNS",
+            format!("Не удалось найти IP-адрес для «{target}». Проверьте написание домена."),
+        ))
+    }
+}
+
 async fn build_route(target: &str, max_hops: u32, timeout: Duration) -> Route {
-    if let Some(r) = build_raw(target, max_hops, timeout).await {
-        if !r.hops.is_empty() {
-            return r;
+    // ICMP API видит то же, что tracert, — ему верим. Raw-маршрут без промежуточных
+    // ответов сверяем с системной утилитой и берём тот, где ответило больше узлов.
+    match build_native(target, max_hops, timeout).await {
+        Some(r)
+            if !r.hops.is_empty()
+                && (r.method == PingMethod::Api || has_transit_replies(&r.hops)) =>
+        {
+            r
+        }
+        native => {
+            let system = build_system(target, max_hops, timeout).await;
+            match native {
+                Some(r) if !r.hops.is_empty() && r.answered() >= system.answered() => r,
+                _ => system,
+            }
         }
     }
-    build_system(target, max_hops, timeout).await
 }
 
 struct Monitor<R: Runtime> {
@@ -299,10 +359,13 @@ pub async fn tracer_start<R: Runtime>(
     let interval = Duration::from_millis(query.interval_ms.unwrap_or(2500).max(1));
     let timeout = Duration::from_millis(query.timeout_ms.unwrap_or(cfg.default_timeout_ms as u64));
     let resolve_names = query.resolve_names.unwrap_or(true);
+    // Пользователь может вставить URL (`https://site/path`) — трассируем хост.
+    let target = crate::net::require_host(&query.target)?;
+    ensure_resolvable(&target).await?;
     let flag = registry.begin(&query.session_id);
 
     // 1) Маршрут.
-    let route = build_route(&query.target, max_hops, timeout).await;
+    let route = build_route(&target, max_hops, timeout).await;
     if flag.load(Ordering::Relaxed) {
         registry.finish(&query.session_id, &flag);
         return Ok(());
@@ -311,7 +374,7 @@ pub async fn tracer_start<R: Runtime>(
     let monitor = Arc::new(Monitor {
         app: app.clone(),
         session_id: query.session_id.clone(),
-        target: query.target.clone(),
+        target,
         resolved_ip: route.hops.last().and_then(|(_, ip)| ip.clone()),
         method: route.method,
         hops: Mutex::new(
@@ -360,7 +423,8 @@ pub async fn tracer_start<R: Runtime>(
     }
 
     // 2) Непрерывный мониторинг (первый проход сразу, далее по интервалу).
-    let probe = PingProbe::new(timeout, route.method == PingMethod::Raw);
+    // Пинги хопов — эхо-запросы, их ответы брандмауэр пропускает и к raw-сокетам.
+    let probe = PingProbe::new(timeout, route.method != PingMethod::System);
     let (m, f) = (monitor, flag.clone());
     let handle = tauri::async_runtime::spawn(async move {
         let mut ticker = tokio::time::interval(interval);
@@ -385,6 +449,42 @@ pub fn tracer_stop(registry: State<'_, TaskRegistry>, query: SessionArg) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transit_replies_detect_firewalled_raw_route() {
+        let ip = |s: &str| Some(s.to_string());
+        // Как на скриншоте: 11 «нет ответа» и только цель — подозрительно.
+        let mut only_target: Vec<_> = (1..12).map(|h| (h, None)).collect();
+        only_target.push((12, ip("109.207.255.226")));
+        assert!(!has_transit_replies(&only_target));
+        // Хоть один промежуточный ответ — маршрут правдоподобен.
+        only_target[0].1 = ip("192.168.30.1");
+        assert!(has_transit_replies(&only_target));
+        // Цель в соседнем хопе (LAN) — промежуточных узлов нет вовсе.
+        assert!(has_transit_replies(&[(1, ip("192.168.30.1"))]));
+    }
+
+    /// Реальный маршрут через ICMP API Windows: промежуточные узлы должны отвечать,
+    /// как у tracert. Нужен интернет: `cargo test -- --ignored icmp_api`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn icmp_api_route_has_transit_hops() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let hops = rt
+            .block_on(crate::icmp::trace_icmp_api(
+                "1.1.1.1".parse().unwrap(),
+                20,
+                Duration::from_millis(1000),
+            ))
+            .expect("ICMP API trace");
+        for h in &hops {
+            println!("{:>2}  {}", h.hop, h.ip.as_deref().unwrap_or("*"));
+        }
+        assert_eq!(hops.last().unwrap().ip.as_deref(), Some("1.1.1.1"));
+        let route: Vec<_> = hops.into_iter().map(|h| (h.hop, h.ip)).collect();
+        assert!(has_transit_replies(&route));
+    }
 
     #[test]
     fn hop_statistics_match_original_formulas() {

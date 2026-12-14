@@ -515,6 +515,11 @@ pub fn monitor_save<R: Runtime>(
     query: MonitorTarget,
 ) -> AppResult<MonitorView> {
     let mut t = query;
+    if t.kind != MonitorKind::Http {
+        if let Some(host) = crate::net::host_from_input(&t.target) {
+            t.target = host;
+        }
+    }
     t.validate()?;
     t.name = t.name.trim().to_string();
     t.target = t.target.trim().to_string();

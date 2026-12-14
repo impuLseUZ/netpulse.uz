@@ -11,7 +11,7 @@ use futures_util::future::join_all;
 use hickory_resolver::TokioResolver;
 use serde::{Deserialize, Serialize};
 
-use crate::error::{AppError, AppResult};
+use crate::error::AppResult;
 use crate::net::{custom_resolver, dns_name, elapsed_ms, system_resolver};
 
 const TIMEOUT: Duration = Duration::from_millis(5000);
@@ -164,10 +164,7 @@ async fn resolve_type(r: &TokioResolver, host: &str, kind: DnsRecordType) -> Vec
 
 #[tauri::command]
 pub async fn dns_lookup(query: DnsQuery) -> AppResult<DnsLookupResult> {
-    let host = query.host.trim().to_string();
-    if host.is_empty() {
-        return Err(AppError::new("E_INVALID_INPUT", "Пустой запрос"));
-    }
+    let host = crate::net::require_host(&query.host)?;
     let server = query
         .server
         .as_deref()

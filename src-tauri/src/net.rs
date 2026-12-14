@@ -85,6 +85,58 @@ pub fn http_client() -> &'static reqwest::Client {
     })
 }
 
+// ── Хост из пользовательского ввода ────────────────────────────────────────
+
+/// Часть с хостом из того, что вставил пользователь, без изменения регистра:
+/// `https://user@site:8443/path?q#f` → `site`, `[2001:db8::1]:80` → `2001:db8::1`.
+/// Схема, логин, путь, запрос, фрагмент, порт и завершающая точка отбрасываются.
+pub fn host_part(raw: &str) -> Option<String> {
+    let mut s = raw.trim();
+    if let Some((_, rest)) = s.split_once("://") {
+        s = rest;
+    }
+    s = s.split(['/', '?', '#', '\\']).next().unwrap_or("");
+    if let Some((_, host)) = s.rsplit_once('@') {
+        s = host;
+    }
+    if s.parse::<IpAddr>().is_ok() {
+        return Some(s.to_string());
+    }
+    if let Some(rest) = s.strip_prefix('[') {
+        return rest
+            .split(']')
+            .next()
+            .filter(|h| h.parse::<IpAddr>().is_ok())
+            .map(str::to_string);
+    }
+    // host:port — ровно одно двоеточие (у IPv6 без скобок их больше, он разобран выше).
+    if s.matches(':').count() == 1 {
+        s = s.split(':').next().unwrap_or("");
+    }
+    let s = s.trim_end_matches('.');
+    (!s.is_empty() && !s.contains(char::is_whitespace)).then(|| s.to_string())
+}
+
+/// Хост для сетевых запросов: [`host_part`] + нижний регистр, а для
+/// интернационализированных имён — punycode (`пример.рф` → `xn--e1afmkfd.xn--p1ai`).
+/// ASCII-имена в IDNA не пропускаются, чтобы не отсекать `_dmarc.example.com` и т.п.
+pub fn host_from_input(raw: &str) -> Option<String> {
+    let s = host_part(raw)?;
+    if s.parse::<IpAddr>().is_ok() {
+        return Some(s);
+    }
+    if s.is_ascii() {
+        return Some(s.to_ascii_lowercase());
+    }
+    idna::domain_to_ascii(&s).ok().filter(|h| !h.is_empty())
+}
+
+/// [`host_from_input`] с ошибкой `E_INVALID_INPUT` для пустого или негодного ввода.
+pub fn require_host(raw: &str) -> AppResult<String> {
+    host_from_input(raw)
+        .ok_or_else(|| AppError::new("E_INVALID_INPUT", "Укажите домен или IP-адрес"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,5 +160,45 @@ mod tests {
             Some("[::1]:53".parse().unwrap())
         );
         assert_eq!(parse_dns_server("dns.google"), None);
+    }
+
+    #[test]
+    fn hosts_from_pasted_input() {
+        let h = |s: &str| host_from_input(s);
+        for (input, want) in [
+            ("https://bsmi.uz", "bsmi.uz"),
+            ("https://bsmi.uz/", "bsmi.uz"),
+            ("HTTP://BSMI.uz/path?q=1#top", "bsmi.uz"),
+            ("bsmi.uz", "bsmi.uz"),
+            ("  bsmi.uz.  ", "bsmi.uz"),
+            ("bsmi.uz:443", "bsmi.uz"),
+            ("https://user:pass@Example.com:8443/a?b", "example.com"),
+            ("ftp://files.example.com", "files.example.com"),
+            ("_dmarc.example.com", "_dmarc.example.com"),
+            ("8.8.8.8", "8.8.8.8"),
+            ("http://8.8.8.8:8080/x", "8.8.8.8"),
+            ("2001:db8::1", "2001:db8::1"),
+            ("[2001:db8::1]:80", "2001:db8::1"),
+            ("http://[2001:db8::1]/", "2001:db8::1"),
+            ("пример.рф", "xn--e1afmkfd.xn--p1ai"),
+            ("https://пример.рф/путь", "xn--e1afmkfd.xn--p1ai"),
+        ] {
+            assert_eq!(h(input).as_deref(), Some(want), "input: {input}");
+        }
+        for bad in [
+            "",
+            "   ",
+            "https://",
+            "https:///path",
+            "[not-ip]",
+            "a b.com",
+        ] {
+            assert_eq!(h(bad), None, "input: {bad:?}");
+        }
+        assert_eq!(
+            host_part("https://Example.COM/x").as_deref(),
+            Some("Example.COM")
+        );
+        assert!(require_host("https://").is_err());
     }
 }

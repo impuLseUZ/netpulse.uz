@@ -259,14 +259,25 @@ fn tracer_route_and_samples_until_stopped() {
     let (app, w) = app();
     let routes = events(&app, "tracer:route");
     let samples = events(&app, "tracer:sample");
-    let q = json!({ "query": { "sessionId": "trace-1", "target": "127.0.0.1", "maxHops": 3, "intervalMs": 300,
+    // Вставленный URL трассируется по хосту.
+    let q = json!({ "query": { "sessionId": "trace-1", "target": "http://127.0.0.1:8080/path", "maxHops": 3, "intervalMs": 300,
                                "timeoutMs": 500, "resolveNames": false } });
     invoke(&w, "tracer_start", q).unwrap();
     let r = wait_for(&routes, Duration::from_secs(10), |e| {
         e["sessionId"] == "trace-1"
     });
     assert_eq!(r["target"], "127.0.0.1");
-    assert!(matches!(r["method"].as_str(), Some("raw" | "system")));
+    // Windows — ICMP API, как у tracert; другие ОС — raw-сокеты или системная утилита.
+    let expected = if cfg!(windows) {
+        &["api"][..]
+    } else {
+        &["raw", "system"][..]
+    };
+    assert!(
+        expected.contains(&r["method"].as_str().unwrap()),
+        "method: {}",
+        r["method"]
+    );
     assert_eq!(
         r["hops"].as_array().unwrap().last().unwrap()["ip"],
         "127.0.0.1"
@@ -285,6 +296,27 @@ fn tracer_route_and_samples_until_stopped() {
         json!({ "query": { "sessionId": "trace-1" } }),
     )
     .unwrap();
+}
+
+#[test]
+fn tracer_reports_bad_and_unknown_targets() {
+    let (_app, w) = app();
+    let start = |target: &str| {
+        invoke(
+            &w,
+            "tracer_start",
+            json!({ "query": { "sessionId": "trace-bad", "target": target, "maxHops": 2 } }),
+        )
+        .unwrap_err()
+    };
+    assert_eq!(start("https://")["code"], "E_INVALID_INPUT");
+    // .invalid по RFC 2606 никогда не резолвится.
+    let e = start("https://no-such-host.invalid/");
+    assert_eq!(e["code"], "E_DNS");
+    assert!(e["message"]
+        .as_str()
+        .unwrap()
+        .contains("no-such-host.invalid"));
 }
 
 #[test]

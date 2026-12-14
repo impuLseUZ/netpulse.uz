@@ -159,10 +159,7 @@ pub async fn portscan_start<R: Runtime>(
 ) -> AppResult<()> {
     let cfg = settings.get();
     let ports = ports_for_preset(query.preset, query.custom_range.as_deref());
-    let target = query.host.trim().to_string();
-    if target.is_empty() {
-        return Err(AppError::new("E_INVALID_INPUT", "Пустой хост"));
-    }
+    let target = crate::net::require_host(&query.host)?;
     if ports.is_empty() {
         return Err(AppError::new("E_INVALID_INPUT", "Пустой список портов"));
     }

@@ -223,10 +223,10 @@ async fn lookup(addr: &str) -> AppResult<String> {
 
 #[tauri::command]
 pub async fn dns_whois(query: WhoisQuery) -> AppResult<WhoisResult> {
-    let q = query.query.trim().to_string();
-    if q.is_empty() {
+    // URL → домен; регистр и IDN не трогаем — это делает `lookup` под конкретный сервер.
+    let Some(q) = crate::net::host_part(&query.query) else {
         return Err(AppError::new("E_INVALID_INPUT", "Пустой запрос WHOIS"));
-    }
+    };
     let start = Instant::now();
     let raw = lookup(&q).await?;
     Ok(WhoisResult {

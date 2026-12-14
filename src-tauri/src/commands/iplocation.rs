@@ -229,33 +229,7 @@ pub fn ip_scope(ip: IpAddr) -> &'static str {
 
 /// Хост из того, что вставил пользователь: `https://site/path`, `host:443`, `[::1]:80`.
 pub fn normalize_target(raw: &str) -> Option<String> {
-    let mut s = raw.trim();
-    if let Some((_, rest)) = s.split_once("://") {
-        s = rest;
-    }
-    s = s.split(['/', '?', '#']).next().unwrap_or("");
-    if let Some((_, host)) = s.rsplit_once('@') {
-        s = host;
-    }
-    if s.parse::<IpAddr>().is_ok() {
-        return Some(s.to_string());
-    }
-    if let Some(rest) = s.strip_prefix('[') {
-        return rest
-            .split(']')
-            .next()
-            .map(str::to_string)
-            .filter(|h| !h.is_empty());
-    }
-    // host:port — ровно одно двоеточие.
-    if s.matches(':').count() == 1 {
-        s = s.split(':').next().unwrap_or("");
-    }
-    let s = s.trim_end_matches('.');
-    if s.is_empty() {
-        return None;
-    }
-    idna::domain_to_ascii(s).ok().filter(|h| !h.is_empty())
+    crate::net::host_from_input(raw)
 }
 
 // ── Поиск по базам ──────────────────────────────────────────────────────────

@@ -507,6 +507,7 @@ export default {
     start: "Трассировать",
     stop: "Остановить",
     methodRaw: "raw-сокеты",
+    methodApi: "ICMP API",
     methodSystem: "системный tracert",
     host: "Узел",
     loss: "Потери",

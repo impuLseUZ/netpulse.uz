@@ -505,6 +505,7 @@ export default {
     start: "Trace",
     stop: "Stop",
     methodRaw: "raw sockets",
+    methodApi: "ICMP API",
     methodSystem: "system tracert",
     host: "Host",
     loss: "Loss",

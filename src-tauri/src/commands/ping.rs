@@ -194,7 +194,8 @@ pub async fn ping_once(
     let timeout = query
         .timeout_ms
         .unwrap_or(settings.get().default_timeout_ms as u64);
-    Ok(run_ping_once(&query.host, timeout).await)
+    let host = crate::net::require_host(&query.host)?;
+    Ok(run_ping_once(&host, timeout).await)
 }
 
 #[tauri::command]
@@ -204,7 +205,7 @@ pub async fn ping_check_ports(
 ) -> AppResult<Vec<PortResult>> {
     let cfg = settings.get();
     let timeout = Duration::from_millis(query.timeout_ms.unwrap_or(cfg.default_timeout_ms as u64));
-    let host = query.host.clone();
+    let host = crate::net::require_host(&query.host)?;
     let mut results: Vec<PortResult> = stream::iter(query.ports)
         .map(|p| {
             let host = host.clone();
@@ -233,6 +234,8 @@ pub fn ping_start_continuous<R: Runtime>(
     let ContinuousStartQuery {
         session_id, host, ..
     } = query;
+    // Команда без результата: негодный ввод отдаём как есть — пинг вернёт ошибку в сэмпле.
+    let host = crate::net::host_from_input(&host).unwrap_or(host);
     let sid = session_id.clone();
 
     // Первый тик сразу, дальше по интервалу; тик, не успевший к следующему

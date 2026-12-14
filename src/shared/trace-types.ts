@@ -42,7 +42,8 @@ export interface TraceStartQuery {
 }
 
 /** Метод построения маршрута. */
-export type TraceMethod = 'raw' | 'system'
+/** api — Windows ICMP API (как tracert). */
+export type TraceMethod = 'raw' | 'api' | 'system'
 
 /** Событие: маршрут построен/обновлён (полный список хопов). */
 export interface TraceRouteEvent {

@@ -245,8 +245,8 @@ export function TracerPage(): JSX.Element {
           {resolvedIp && <span className="font-mono">{resolvedIp}</span>}
 
           {method && (
-            <span className={method === 'raw' ? 'text-ok' : 'text-warn'}>
-              {method === 'raw' ? t('tracer.methodRaw') : t('tracer.methodSystem')}
+            <span className={method === 'system' ? 'text-warn' : 'text-ok'}>
+              {method === 'raw' ? t('tracer.methodRaw') : method === 'api' ? t('tracer.methodApi') : t('tracer.methodSystem')}
             </span>
           )}
 

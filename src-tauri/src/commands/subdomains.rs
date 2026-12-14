@@ -169,16 +169,6 @@ pub(crate) async fn resolve_ips(r: &TokioResolver, host: &str, timeout: Duration
     a
 }
 
-/// `domain.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '')`
-fn normalize_domain(raw: &str) -> String {
-    let s = raw.trim().to_lowercase();
-    let s = s
-        .strip_prefix("https://")
-        .or_else(|| s.strip_prefix("http://"))
-        .unwrap_or(&s);
-    s.split('/').next().unwrap_or("").to_string()
-}
-
 /// Кандидаты для перебора: словарь + слова пользователя, без повторов, в порядке вставки.
 fn candidates(target: &str, extra: &[String]) -> Vec<String> {
     let mut seen = HashSet::new();
@@ -324,10 +314,9 @@ pub async fn subdomains_start<R: Runtime>(
     settings: State<'_, SettingsState>,
     query: SubdomainQuery,
 ) -> AppResult<()> {
-    let target = normalize_domain(&query.domain);
-    if target.is_empty() {
-        return Err(AppError::new("E_INVALID_INPUT", "Пустой домен"));
-    }
+    let target = crate::net::host_from_input(&query.domain)
+        .filter(|h| h.parse::<std::net::IpAddr>().is_err())
+        .ok_or_else(|| AppError::new("E_INVALID_INPUT", "Укажите домен"))?;
     let cfg = settings.get();
     let concurrency = query.concurrency.unwrap_or(cfg.concurrency_limit).max(1) as usize;
     let timeout = Duration::from_millis(
@@ -379,15 +368,6 @@ mod tests {
             "example.com",
         );
         assert_eq!(names, vec!["www.example.com", "example.com"]);
-    }
-
-    #[test]
-    fn domain_normalized() {
-        assert_eq!(
-            normalize_domain("  HTTPS://Example.com/path "),
-            "example.com"
-        );
-        assert_eq!(normalize_domain("sub.a.b"), "sub.a.b");
     }
 
     #[test]

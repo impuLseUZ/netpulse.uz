@@ -28,6 +28,8 @@ const ICMP_TIME_EXCEEDED: u8 = 11;
 #[serde(rename_all = "lowercase")]
 pub enum PingMethod {
     Raw,
+    /// Windows ICMP API (`IcmpSendEcho`) — то же, чем пользуется `tracert`. Только трассировка.
+    Api,
     System,
 }
 
@@ -189,6 +191,114 @@ pub async fn trace_raw(target: IpAddr, max_hops: u32, timeout: Duration) -> Opti
         }
     }
     hops.iter().any(|h| h.ip.is_some()).then_some(hops)
+}
+
+/// Windows: трассировка через ICMP API (`IcmpSendEcho` с заданным TTL), как у `tracert`.
+/// Работает без прав администратора, и ответы Time Exceeded не режет брандмауэр:
+/// их принимает сам стек, а не raw-сокет. Все TTL опрашиваются параллельно.
+/// `None` — ICMP API недоступен или не пришло ни одного ответа.
+#[cfg(windows)]
+pub async fn trace_icmp_api(
+    target: std::net::Ipv4Addr,
+    max_hops: u32,
+    timeout: Duration,
+) -> Option<Vec<RawHop>> {
+    let timeout_ms = timeout.as_millis().clamp(1, u32::MAX as u128) as u32;
+    let max_hops = max_hops.clamp(1, 255);
+    let probes = (1..=max_hops).map(|ttl| {
+        tokio::task::spawn_blocking(move || (ttl, win_icmp::echo(target, ttl as u8, timeout_ms)))
+    });
+    let mut results: Vec<(u32, Option<win_icmp::Reply>)> = join_all(probes)
+        .await
+        .into_iter()
+        .filter_map(Result::ok)
+        .collect();
+    if results.iter().any(|(_, r)| r.is_none()) {
+        return None; // IcmpCreateFile не открылся
+    }
+    results.sort_by_key(|r| r.0);
+
+    let mut hops = Vec::new();
+    for (ttl, reply) in results {
+        let reply = reply.unwrap_or(win_icmp::Reply::Silent);
+        let (ip, reached) = match reply {
+            win_icmp::Reply::Transit(ip) => (Some(ip.to_string()), false),
+            win_icmp::Reply::Reached(ip) => (Some(ip.to_string()), true),
+            win_icmp::Reply::Silent => (None, false),
+        };
+        hops.push(RawHop { hop: ttl, ip });
+        if reached {
+            break;
+        }
+    }
+    hops.iter().any(|h| h.ip.is_some()).then_some(hops)
+}
+
+#[cfg(windows)]
+mod win_icmp {
+    use std::net::Ipv4Addr;
+
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho, ICMP_ECHO_REPLY, IP_OPTION_INFORMATION,
+        IP_SUCCESS, IP_TTL_EXPIRED_TRANSIT,
+    };
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Reply {
+        /// Промежуточный маршрутизатор (TTL истёк в пути).
+        Transit(Ipv4Addr),
+        /// Ответила сама цель.
+        Reached(Ipv4Addr),
+        Silent,
+    }
+
+    const PAYLOAD: [u8; 32] = [0x4E; 32];
+
+    /// Один эхо-запрос с заданным TTL. `None` — ICMP API недоступен.
+    pub fn echo(target: Ipv4Addr, ttl: u8, timeout_ms: u32) -> Option<Reply> {
+        // Буфер ответа: структура + данные + 8 байт на ICMP-ошибку (по документации),
+        // с запасом. u64 — чтобы структура с указателями была выровнена.
+        let bytes = std::mem::size_of::<ICMP_ECHO_REPLY>() + PAYLOAD.len() + 8 + 64;
+        let mut buf = vec![0u64; bytes.div_ceil(8)];
+        let options = IP_OPTION_INFORMATION {
+            Ttl: ttl,
+            ..Default::default()
+        };
+        // SAFETY: хэндл проверяется перед использованием и закрывается в той же
+        // функции; буфер принадлежит нам, его размер передаётся точно, выровнен под
+        // ICMP_ECHO_REPLY и обнулён, поэтому чтение структуры после вызова корректно
+        // даже если IcmpSendEcho ничего не записал.
+        unsafe {
+            let handle = IcmpCreateFile();
+            if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+                return None;
+            }
+            IcmpSendEcho(
+                handle,
+                u32::from_ne_bytes(target.octets()),
+                PAYLOAD.as_ptr().cast(),
+                PAYLOAD.len() as u16,
+                &options,
+                buf.as_mut_ptr().cast(),
+                (buf.len() * 8) as u32,
+                timeout_ms,
+            );
+            IcmpCloseHandle(handle);
+            // Возвращаемое значение не смотрим: при TTL expired одни версии Windows
+            // отдают 1, другие 0 с IP_TTL_EXPIRED_TRANSIT, но ответ в буфере есть всегда.
+            let reply = &*(buf.as_ptr() as *const ICMP_ECHO_REPLY);
+            if reply.Address == 0 {
+                return Some(Reply::Silent);
+            }
+            let from = Ipv4Addr::from(reply.Address.to_ne_bytes());
+            Some(match reply.Status {
+                IP_SUCCESS => Reply::Reached(from),
+                IP_TTL_EXPIRED_TRANSIT => Reply::Transit(from),
+                _ => Reply::Silent,
+            })
+        }
+    }
 }
 
 #[cfg(test)]

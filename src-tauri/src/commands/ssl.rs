@@ -115,20 +115,6 @@ impl ServerCertVerifier for RecordingVerifier {
     }
 }
 
-/// Убираем схему, путь и порт, если пользователь вставил URL (как в исходнике).
-fn clean_host(raw: &str) -> String {
-    let s = raw.trim();
-    let s = if s.len() >= 8 && s[..8].eq_ignore_ascii_case("https://") {
-        &s[8..]
-    } else if s.len() >= 7 && s[..7].eq_ignore_ascii_case("http://") {
-        &s[7..]
-    } else {
-        s
-    };
-    let s = s.split('/').next().unwrap_or("");
-    s.split(':').next().unwrap_or("").to_string()
-}
-
 /// Код ошибки доверия в стиле `socket.authorizationError` Node.
 fn authorization_code(err: &rustls::Error, self_signed_leaf: bool) -> String {
     match err {
@@ -374,10 +360,7 @@ async fn inspect(host: String, port: u16) -> AppResult<SslResult> {
 
 #[tauri::command]
 pub async fn dns_ssl(query: SslQuery) -> AppResult<SslResult> {
-    if query.host.trim().is_empty() {
-        return Err(AppError::new("E_INVALID_INPUT", "Пустой хост"));
-    }
-    let host = clean_host(&query.host);
+    let host = crate::net::require_host(&query.host)?;
     let port = match query.port {
         Some(p) if p > 0 && p <= u16::MAX as i64 => p as u16,
         _ => DEFAULT_PORT,
@@ -390,13 +373,6 @@ pub async fn dns_ssl(query: SslQuery) -> AppResult<SslResult> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn cleans_url_input() {
-        assert_eq!(clean_host("https://Example.com/path?q=1"), "Example.com");
-        assert_eq!(clean_host("example.com:8443"), "example.com");
-        assert_eq!(clean_host("  HTTP://a.b  "), "a.b");
-    }
 
     #[test]
     fn cipher_names_match_openssl() {

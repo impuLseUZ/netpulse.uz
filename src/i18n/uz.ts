@@ -505,6 +505,7 @@ export default {
     start: "Kuzatish",
     stop: "To'xtatish",
     methodRaw: "raw-soketlar",
+    methodApi: "ICMP API",
     methodSystem: "tizim tracert",
     chartTitle: "{{hop}}-hop kechikish, ms",
     host: "Tugun",
