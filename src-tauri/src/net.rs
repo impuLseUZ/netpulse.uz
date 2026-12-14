@@ -54,6 +54,25 @@ pub fn custom_resolver(
     Ok(builder.build())
 }
 
+/// Резолвер к публичному серверу строго по TCP (порт 53).
+///
+/// Для массовых проверок: UDP-всплески режут домашние роутеры и NAT (каждый запрос —
+/// новый UDP-«поток»), а TCP-соединения к публичному резолверу переиспользуются и
+/// ответы не теряются.
+pub fn tcp_resolver(ip: IpAddr, timeout: Duration, attempts: usize) -> TokioResolver {
+    let mut server = hickory_resolver::config::NameServerConfig::new(
+        SocketAddr::new(ip, 53),
+        hickory_resolver::proto::xfer::Protocol::Tcp,
+    );
+    server.trust_negative_responses = true;
+    let config =
+        ResolverConfig::from_parts(None, vec![], NameServerConfigGroup::from(vec![server]));
+    let mut builder =
+        TokioResolver::builder_with_config(config, TokioConnectionProvider::default());
+    tune(builder.options_mut(), timeout, attempts);
+    builder.build()
+}
+
 fn tune(opts: &mut hickory_resolver::config::ResolverOpts, timeout: Duration, attempts: usize) {
     opts.timeout = timeout;
     opts.attempts = attempts;

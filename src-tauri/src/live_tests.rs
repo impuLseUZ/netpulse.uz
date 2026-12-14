@@ -159,25 +159,22 @@ fn ip_sources_and_crt_sh() {
         // проверяем, что ошибка вернулась полем, а не паникой.
         let (names, err) = subdomains::query_crt_sh("github.com").await;
         println!("crt.sh: {} names, error={err:?}", names.len());
-        assert!(
-            err.is_some()
-                || names
-                    .iter()
-                    .all(|n| n == "github.com" || n.ends_with(".github.com"))
-        );
+        assert!(err.is_some() || names.iter().all(|n| n.ends_with(".github.com")));
 
-        let r = crate::net::system_resolver(std::time::Duration::from_millis(3000), 1).unwrap();
-        let ips =
-            subdomains::resolve_ips(&r, "www.github.com", std::time::Duration::from_millis(3000))
-                .await;
-        assert!(!ips.is_empty());
-        let none = subdomains::resolve_ips(
-            &r,
-            "no-such-sub-xyz.github.com",
-            std::time::Duration::from_millis(3000),
-        )
-        .await;
-        assert!(none.is_empty());
+        let timeout = std::time::Duration::from_millis(3000);
+        // Публичный DNS по TCP: системный (роутер) может ограничивать запросы.
+        let r = crate::net::tcp_resolver([1, 1, 1, 1].into(), timeout, 2);
+        let www = subdomains::lookup_name(&r, "www.github.com", timeout).await;
+        assert!(
+            matches!(www, subdomains::Lookup::Found(ref ips) if !ips.is_empty()),
+            "{www:?}"
+        );
+        let none = subdomains::lookup_name(&r, "no-such-sub-xyz.github.com", timeout).await;
+        // Ответ «имени нет»: NXDOMAIN или, как у github.com, NOERROR без записей.
+        assert!(
+            matches!(none, subdomains::Lookup::Missing { .. }),
+            "{none:?}"
+        );
     });
 }
 
