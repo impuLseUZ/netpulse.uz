@@ -139,6 +139,9 @@ struct Running {
     bound_port: u16,
     stats: Arc<Stats>,
     stop: watch::Sender<bool>,
+    /// Цикл приёма локального слушателя (-L/-D). Остановка его дожидается: только
+    /// тогда порт гарантированно закрыт и его можно сразу занять снова.
+    accept_task: Option<tauri::async_runtime::JoinHandle<()>>,
     started_at: u64,
 }
 
@@ -207,6 +210,7 @@ impl SessionTunnels {
         }
         let stats = Arc::new(Stats::default());
         let (stop, stop_rx) = watch::channel(false);
+        let mut accept_task = None;
         let bound_port = match spec.kind {
             TunnelKind::Local | TunnelKind::Dynamic => {
                 let listener = bind_local(&spec).await?;
@@ -214,13 +218,13 @@ impl SessionTunnels {
                     .local_addr()
                     .map(|a| a.port())
                     .unwrap_or(spec.bind_port);
-                tauri::async_runtime::spawn(accept_loop(
+                accept_task = Some(tauri::async_runtime::spawn(accept_loop(
                     listener,
                     handle,
                     spec.clone(),
                     stats.clone(),
                     stop_rx,
-                ));
+                )));
                 port
             }
             TunnelKind::Remote => {
@@ -266,6 +270,7 @@ impl SessionTunnels {
             bound_port,
             stats,
             stop,
+            accept_task,
             started_at: super::ping::now_ms(),
         };
         let status = running.status();
@@ -282,6 +287,10 @@ impl SessionTunnels {
             return false;
         };
         let _ = r.stop.send(true);
+        if let Some(task) = r.accept_task {
+            // Цикл выходит сразу по сигналу; таймаут — страховка от зависания.
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), task).await;
+        }
         if r.spec.kind == TunnelKind::Remote {
             if let Ok(mut routes) = self.routes.lock() {
                 routes.remove(&u32::from(r.bound_port));
