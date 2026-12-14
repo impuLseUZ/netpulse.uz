@@ -136,6 +136,20 @@ export function SftpBrowser({ sessionId, serverLabel, active, osId }: Props): JS
     if (sftpStatus === 'ready') remoteOpen('~')
   }, [sftpStatus, remoteOpen])
 
+  // Браузер остаётся смонтированным, пока открыт терминал или другой раздел. При
+  // возврате остаёмся в тех же папках, но перечитываем их: файлы могли измениться
+  // из терминала. Первое открытие сюда не попадает — там загружается `~` (эффект выше).
+  const localRefresh = local.refresh
+  const remoteRefresh = remote.refresh
+  const wasActive = useRef(active)
+  useEffect(() => {
+    const returned = active && !wasActive.current
+    wasActive.current = active
+    if (!returned || sftpStatus !== 'ready') return
+    localRefresh()
+    remoteRefresh()
+  }, [active, sftpStatus, localRefresh, remoteRefresh])
+
   // ── Очередь передач ──────────────────────────────────────────────────────
   const queueRef = useRef<{ tasks: (() => Promise<void>)[]; running: number; touched: Set<PanelSide>; gen: number }>({
     tasks: [],

@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { Sidebar } from '@/components/Sidebar'
 import { UpdateBanner } from '@/components/UpdateBanner'
 import { SettingsPage } from '@/pages/SettingsPage'
@@ -28,6 +28,11 @@ export function App(): JSX.Element {
   const loaded = useAppStore((s) => s.loaded)
   const initUpdater = useUpdaterStore((s) => s.init)
   const active = useNavStore((s) => s.active)
+  // SSH-клиент после первого открытия не размонтируется: иначе при переходе в другой
+  // раздел терялись терминалы (вывод, история экрана), папки SFTP и очередь передач,
+  // хотя сами соединения в бэкенде живы.
+  const [sshMounted, setSshMounted] = useState(false)
+  if (active === 'ssh' && !sshMounted) setSshMounted(true)
 
   useEffect(() => {
     void initApp()
@@ -60,7 +65,7 @@ export function App(): JSX.Element {
     if (active === 'scanner') return <ScannerPage />
     if (active === 'tracer') return <TracerPage />
     if (active === 'password') return <PasswordPage />
-    if (active === 'ssh') return <SshPage />
+    if (active === 'ssh') return <></>
     // Пока все функциональные модули — заглушки. Будут заменяться по очереди.
     return <ModulePlaceholder titleKey={item.labelKey} icon={item.icon} />
   }
@@ -75,6 +80,11 @@ export function App(): JSX.Element {
             любой субпиксельный оверфлоу создаёт лишний скроллбар поверх всего окна. */}
         <main className={`flex-1 bg-bg ${active === 'ssh' || active === 'httpinspect' ? 'overflow-hidden' : 'overflow-y-auto'}`}>
           {renderContent()}
+          {sshMounted && (
+            <div className={active === 'ssh' ? 'h-full' : 'hidden'}>
+              <SshPage visible={active === 'ssh'} />
+            </div>
+          )}
         </main>
       </div>
     </div>

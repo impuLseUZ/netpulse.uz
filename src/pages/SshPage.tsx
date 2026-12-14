@@ -9,7 +9,10 @@
  *  │ (двойной клик — подключиться), либо активная сессия:      │
  *  │ [Terminal] [Files] + xterm.js / SftpBrowser на всю ширину │
  *  └──────────────────────────────────────────────────────────┘
- * Сессии остаются смонтированными при переходе на «Хосты».
+ * Сессии остаются смонтированными при переходе на «Хосты», а сама страница — при
+ * переходе в другие разделы (App держит её скрытой, `visible=false`). SFTP и туннели
+ * монтируются при первом открытии и дальше только скрываются: открытые папки и
+ * очередь передач не теряются при переключении «Терминал ↔ Файлы».
  */
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -39,7 +42,7 @@ function StatusIcon({ status }: { status: SshSessionStatus }): JSX.Element {
 
 // ── Основная страница ────────────────────────────────────────────────────────
 
-export function SshPage(): JSX.Element {
+export function SshPage({ visible = true }: { visible?: boolean }): JSX.Element {
   const { t } = useTranslation()
   const {
     profiles, sessions, activeSessionId,
@@ -68,11 +71,28 @@ export function SshPage(): JSX.Element {
   }
   // Вид для каждой сессии: терминал или SFTP.
   const [sessionViews, setSessionViews] = useState<Record<string, SessionView>>({})
-  useEffect(() => { void loadProfiles() }, [loadProfiles])
+  // Страница живёт скрытой между визитами — при каждом показе перечитываем профили.
+  useEffect(() => { if (visible) void loadProfiles() }, [visible, loadProfiles])
+
+  // Какие виды сессии уже открывались: их держим смонтированными (`sessionId:view`).
+  const [visited, setVisited] = useState<Set<string>>(new Set())
 
   const getView = (sessionId: string): SessionView => sessionViews[sessionId] ?? 'terminal'
-  const setView = (sessionId: string, view: SessionView): void =>
+  const setView = (sessionId: string, view: SessionView): void => {
     setSessionViews((prev) => ({ ...prev, [sessionId]: view }))
+    setVisited((prev) => (prev.has(`${sessionId}:${view}`) ? prev : new Set(prev).add(`${sessionId}:${view}`)))
+  }
+  const keepMounted = (sessionId: string, view: SessionView): boolean =>
+    getView(sessionId) === view || visited.has(`${sessionId}:${view}`)
+
+  // Закрытая вкладка — забываем её виды, чтобы не копились.
+  useEffect(() => {
+    const alive = new Set(sessions.map((s) => s.sessionId))
+    setVisited((prev) => {
+      const next = new Set([...prev].filter((k) => alive.has(k.slice(0, k.lastIndexOf(':')))))
+      return next.size === prev.size ? prev : next
+    })
+  }, [sessions])
 
   // ── Профили ──────────────────────────────────────────────────────────────
 
@@ -289,27 +309,32 @@ export function SshPage(): JSX.Element {
                   <SshTerminal
                     sessionId={sess.sessionId}
                     host={sess.host}
-                    active={isActive && view === 'terminal'}
+                    active={visible && isActive && view === 'terminal'}
                   />
                 </div>
 
-                {/* SFTP — монтируется только когда переключились */}
-                {view === 'sftp' && sess.status === 'connected' && (
-                  <SftpBrowser
-                    sessionId={sess.sessionId}
-                    serverLabel={sess.label}
-                    active={isActive && view === 'sftp'}
-                    osId={profiles.find((pr) => pr.id === sess.profileId)?.osId}
-                  />
+                {/* SFTP — монтируется при первом открытии и дальше только скрывается:
+                    открытые папки и очередь передач переживают переключение вида. */}
+                {keepMounted(sess.sessionId, 'sftp') && sess.status === 'connected' && (
+                  <div className="absolute inset-0 flex flex-col" style={{ display: view === 'sftp' ? 'flex' : 'none' }}>
+                    <SftpBrowser
+                      sessionId={sess.sessionId}
+                      serverLabel={sess.label}
+                      active={visible && isActive && view === 'sftp'}
+                      osId={profiles.find((pr) => pr.id === sess.profileId)?.osId}
+                    />
+                  </div>
                 )}
 
-                {/* Туннели — монтируются по переключению; сами туннели живут в бэкенде */}
-                {view === 'tunnels' && sess.status === 'connected' && (
-                  <TunnelsPanel
-                    sessionId={sess.sessionId}
-                    profile={profiles.find((pr) => pr.id === sess.profileId)}
-                    active={isActive && view === 'tunnels'}
-                  />
+                {/* Туннели — так же; сами туннели живут в бэкенде */}
+                {keepMounted(sess.sessionId, 'tunnels') && sess.status === 'connected' && (
+                  <div className="absolute inset-0 flex flex-col" style={{ display: view === 'tunnels' ? 'flex' : 'none' }}>
+                    <TunnelsPanel
+                      sessionId={sess.sessionId}
+                      profile={profiles.find((pr) => pr.id === sess.profileId)}
+                      active={visible && isActive && view === 'tunnels'}
+                    />
+                  </div>
                 )}
               </div>
             )
