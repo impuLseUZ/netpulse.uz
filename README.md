@@ -46,6 +46,8 @@ Fayllar [so'nggi versiya sahifasida](https://github.com/impuLseUZ/netpulse.uz/re
 - **Xostlar (SSH)**: har bir server alohida yorliqda ochiladi, unda faqat terminal turadi. Yozishni boshlasangiz, shu serverda avval ishlatilgan va ko'p uchraydigan buyruqlar ro'yxati chiqadi. Saqlamasdan ulanish uchun `user@host` yozish kifoya.
 - **SFTP va FTP**: chapda shu kompyuter, o'ngda server. Fayllar fonda uzatiladi, uzilib qolganini takrorlash mumkin. FTPS ham ishlaydi.
 - **Ma'lumotlar bazalari**: PostgreSQL, MySQL va MariaDB. So'rovlar va ularning tarixi, natijani Excel, CSV, JSON yoki SQL faylga saqlash, jadvallarni o'zgartirish, server holati va zaxira nusxa. Faqat serverdan ko'rinadigan bazani saqlangan SSH xost orqali ochish mumkin.
+- **Redis**: kalitlarni qidirish va o'zgartirish, JSON hujjatlar, buyruqlar konsoli va server holati.
+- **Server holati**: Linux serverining protsessori, xotirasi, disklari, jarayonlari va portlari, nginx va Apache saytlariga kelgan so'rovlar, xizmatlar va saytlar xatolari. Serverga hech narsa o'rnatilmaydi.
 - **Tunnellar**: mahalliy, masofaviy va SOCKS5. MySQL, PostgreSQL, Redis va MongoDB uchun tayyor sozlamalar bor.
 - **SSH kalitlari**: Ed25519 yoki RSA kalitini yaratish yoki mavjudini qo'shish.
 
@@ -80,7 +82,8 @@ Skaner, marshrut, DNS va monitoring natijalarini CSV yoki JSON faylga saqlash mu
 - Xostlar va sozlamalar faqat shu kompyuterda, foydalanuvchi profilida saqlanadi. Portativ versiyada ham shunday.
 - Saqlangan parollar va SSH kalitlari shifrlanadi. Asosiy kalit operatsion tizimning o'z omborida turadi: Windows Credential Manager, macOS Keychain yoki Linux'da Secret Service.
 - SSH serverga birinchi ulanishda uning kalitini tasdiqlaysiz. Kalit keyinchalik o'zgarsa, dastur ogohlantiradi va siz tasdiqlamaguningizcha ulanmaydi.
-- Ishga tushganda dastur yangi versiya bor-yo'qligini GitHub'dan so'raydi va yuklab olish sahifasini taklif qiladi. O'zi hech narsa o'rnatmaydi, tekshiruvni sozlamalarda o'chirish mumkin.
+- Hamma saqlangan ma'lumotlarni parol bilan shifrlangan bitta faylda boshqa kompyuterga ko'chirish mumkin.
+- Ishga tushganda va kuniga bir marta dastur yangi versiya bor-yo'qligini GitHub'dan so'raydi va uni fonda yuklab oladi. Yangilanish faqat siz tugmani bosganingizda o'rnatiladi, tekshiruvni sozlamalarda o'chirish mumkin. Portativ versiya va `.deb` faqat yangi versiya haqida xabar beradi.
 - Telemetriya yo'q. Batafsil: [Privacy policy](#privacy-policy).
 
 ## English
@@ -112,6 +115,8 @@ The files are on the [latest release page](https://github.com/impuLseUZ/netpulse
 - **Hosts (SSH)**: every server opens in its own tab with nothing but the terminal in it. As you type, a list offers the commands already used on that server and common ones. To connect without saving a host, type `user@host`.
 - **SFTP and FTP**: this computer on the left, the server on the right. Files transfer in the background, and a failed transfer can be retried. FTPS works too.
 - **Databases**: PostgreSQL, MySQL and MariaDB. Queries with a history, results saved to Excel, CSV, JSON or SQL, table changes, server status and backups. A database that only the server can see opens through a saved SSH host.
+- **Redis**: find and edit keys, JSON documents, a command console and server status.
+- **Server status**: CPU, memory, disks, processes and ports of a Linux server, requests to nginx and Apache sites, errors of services and sites. Nothing is installed on the server.
 - **Tunnels**: local, remote and SOCKS5, with presets for MySQL, PostgreSQL, Redis and MongoDB.
 - **SSH keys**: create an Ed25519 or RSA key, or add an existing one.
 
@@ -146,18 +151,21 @@ Results of the scanner, route trace, DNS and monitoring can be saved as CSV or J
 - Hosts and settings are stored only on this computer, in the user profile. The portable version does the same.
 - Saved passwords and SSH keys are encrypted. The master key is kept in the system's own store: Windows Credential Manager, macOS Keychain or Secret Service on Linux.
 - You confirm an SSH server's key on the first connection. If the key changes later, the app warns you and doesn't connect until you confirm the new one.
-- On startup the app asks GitHub whether there is a new version and offers the download page. It never installs anything by itself, and you can turn the check off in the settings.
+- Everything you saved can be moved to another computer in one file, encrypted with a password.
+- On startup and once a day the app asks GitHub whether there is a new version and downloads it in the background. An update is installed only when you press the button, and you can turn the check off in the settings. The portable version and the `.deb` package only tell you about a new version.
 - There is no telemetry. See the [privacy policy](#privacy-policy).
 
 ## Code signing policy
 
 The files are not signed with a publisher certificate. To make sure that a file arrived unchanged, compare its SHA-256 checksum with the one shown next to it on the release page, under “Assets”.
 
+Updates that the app downloads itself are signed with NetPulse's own key. The app installs an update only if the signature matches.
+
 ## Privacy policy
 
 This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it, with two exceptions made automatically on start:
 
-- **Update check:** requests the latest release from the GitHub API (`api.github.com`). Can be turned off in Settings → Updates → “Check on startup”.
+- **Updates:** reads the list of versions from GitHub Releases on start and once a day, and downloads a new version in the background. Both can be turned off in Settings → Updates; the update is installed only when the user presses the button.
 - **Public IP address** shown in the sidebar: requested from `api.ipify.org`, with `speed.cloudflare.com/cdn-cgi/trace` as a fallback.
 
 Both are plain HTTPS requests that send no personal data beyond what any web request carries (the user's IP address).
@@ -166,6 +174,6 @@ The SSH, file, database and network tools contact the hosts the user enters, and
 
 ## License
 
-NetPulse 2.0–2.3 is released under the [MIT license](LICENSE).
+NetPulse is free to use at home and at work. Selling it, distributing modified copies or presenting it as your own is not allowed: see [LICENSE](LICENSE). Versions 2.0–2.3 were released under the [MIT license](licenses/MIT-2.0-2.3.txt).
 
 © 2026 [impuLseUZ](https://github.com/impuLseUZ), [netpulse.uz](https://netpulse.uz)
