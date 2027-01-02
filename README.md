@@ -44,7 +44,9 @@ Fayllar [so'nggi versiya sahifasida](https://github.com/impuLseUZ/netpulse.uz/re
 **Ulanishlar**
 
 - **Xostlar (SSH)**: har bir server alohida yorliqda ochiladi, unda faqat terminal turadi. Yozishni boshlasangiz, shu serverda avval ishlatilgan va ko'p uchraydigan buyruqlar ro'yxati chiqadi. Saqlamasdan ulanish uchun `user@host` yozish kifoya.
-- **SFTP va FTP**: chapda shu kompyuter, o'ngda server. Fayllar fonda uzatiladi, uzilib qolganini takrorlash mumkin. FTPS ham ishlaydi.
+- **SFTP va FTP**: chapda shu kompyuter, o'ngda server. Fayllar fonda uzatiladi, uzilib qolganini takrorlash mumkin. Serverdagi matnli faylni shu yerning o'zida tahrirlash mumkin, kerak bo'lsa sudo orqali; oldingi versiyalari kompyuteringizda saqlanadi. FTPS ham ishlaydi.
+- **Buyruqlar**: tez-tez kerak bo'ladigan buyruqlarni saqlab, bitta yoki bir nechta serverda birdaniga bajarish.
+- **Zaifliklar**: Ubuntu va Debian serverlaridagi xavfli zaifliklar va ularni yopadigan yangilanishlar. Tekshiruv faqat siz tugmani bosganingizda ishlaydi, serverdan faqat tizim versiyasi va paketlar ro'yxati o'qiladi.
 - **Ma'lumotlar bazalari**: PostgreSQL, MySQL va MariaDB. So'rovlar va ularning tarixi, natijani Excel, CSV, JSON yoki SQL faylga saqlash, jadvallarni o'zgartirish, server holati va zaxira nusxa. Faqat serverdan ko'rinadigan bazani saqlangan SSH xost orqali ochish mumkin.
 - **Redis**: kalitlarni qidirish va o'zgartirish, JSON hujjatlar, buyruqlar konsoli va server holati.
 - **Server holati**: Linux serverining protsessori, xotirasi, disklari, jarayonlari va portlari, nginx va Apache saytlariga kelgan so'rovlar, xizmatlar va saytlar xatolari. Serverga hech narsa o'rnatilmaydi.
@@ -81,6 +83,7 @@ Skaner, marshrut, DNS va monitoring natijalarini CSV yoki JSON faylga saqlash mu
 
 - Xostlar va sozlamalar faqat shu kompyuterda, foydalanuvchi profilida saqlanadi. Portativ versiyada ham shunday.
 - Saqlangan parollar va SSH kalitlari shifrlanadi. Asosiy kalit operatsion tizimning o'z omborida turadi: Windows Credential Manager, macOS Keychain yoki Linux'da Secret Service.
+- Dasturga kirish uchun parol qo'yish mumkin. U saqlangan parollar, kalitlar va buyruqlarni ham shifrlaydi. Unutilgan parolni tiklab bo'lmaydi.
 - SSH serverga birinchi ulanishda uning kalitini tasdiqlaysiz. Kalit keyinchalik o'zgarsa, dastur ogohlantiradi va siz tasdiqlamaguningizcha ulanmaydi.
 - Hamma saqlangan ma'lumotlarni parol bilan shifrlangan bitta faylda boshqa kompyuterga ko'chirish mumkin.
 - Ishga tushganda va kuniga bir marta dastur yangi versiya bor-yo'qligini GitHub'dan so'raydi va uni fonda yuklab oladi. Yangilanish faqat siz tugmani bosganingizda o'rnatiladi, tekshiruvni sozlamalarda o'chirish mumkin. Portativ versiya va `.deb` faqat yangi versiya haqida xabar beradi.
@@ -113,7 +116,9 @@ The files are on the [latest release page](https://github.com/impuLseUZ/netpulse
 **Connections**
 
 - **Hosts (SSH)**: every server opens in its own tab with nothing but the terminal in it. As you type, a list offers the commands already used on that server and common ones. To connect without saving a host, type `user@host`.
-- **SFTP and FTP**: this computer on the left, the server on the right. Files transfer in the background, and a failed transfer can be retried. FTPS works too.
+- **SFTP and FTP**: this computer on the left, the server on the right. Files transfer in the background, and a failed transfer can be retried. You can edit a text file right on the server, through sudo if needed; its previous versions stay on your computer. FTPS works too.
+- **Commands**: save the commands you need often and run them on one server or several at once.
+- **Vulnerabilities**: dangerous vulnerabilities on Ubuntu and Debian servers and the updates that close them. The check runs only when you press the button and reads just the system version and the package list from the server.
 - **Databases**: PostgreSQL, MySQL and MariaDB. Queries with a history, results saved to Excel, CSV, JSON or SQL, table changes, server status and backups. A database that only the server can see opens through a saved SSH host.
 - **Redis**: find and edit keys, JSON documents, a command console and server status.
 - **Server status**: CPU, memory, disks, processes and ports of a Linux server, requests to nginx and Apache sites, errors of services and sites. Nothing is installed on the server.
@@ -150,6 +155,7 @@ Results of the scanner, route trace, DNS and monitoring can be saved as CSV or J
 
 - Hosts and settings are stored only on this computer, in the user profile. The portable version does the same.
 - Saved passwords and SSH keys are encrypted. The master key is kept in the system's own store: Windows Credential Manager, macOS Keychain or Secret Service on Linux.
+- You can set a password for opening the app. It also encrypts the saved passwords, keys and commands. A forgotten password can't be recovered.
 - You confirm an SSH server's key on the first connection. If the key changes later, the app warns you and doesn't connect until you confirm the new one.
 - Everything you saved can be moved to another computer in one file, encrypted with a password.
 - On startup and once a day the app asks GitHub whether there is a new version and downloads it in the background. An update is installed only when you press the button, and you can turn the check off in the settings. The portable version and the `.deb` package only tell you about a new version.
@@ -163,14 +169,14 @@ Updates that the app downloads itself are signed with NetPulse's own key. The ap
 
 ## Privacy policy
 
-This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it, with two exceptions made automatically on start:
+This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it, with two exceptions made automatically:
 
 - **Updates:** reads the list of versions from GitHub Releases on start and once a day, and downloads a new version in the background. Both can be turned off in Settings → Updates; the update is installed only when the user presses the button.
-- **Public IP address** shown in the sidebar: requested from `api.ipify.org`, with `speed.cloudflare.com/cdn-cgi/trace` as a fallback.
+- **Public IP address** shown in the “IP location” section: requested when that section is opened, from `api.ipify.org`, with `speed.cloudflare.com/cdn-cgi/trace` as a fallback.
 
 Both are plain HTTPS requests that send no personal data beyond what any web request carries (the user's IP address).
 
-The SSH, file, database and network tools contact the hosts the user enters, and some of them use public services on the user's request: `crt.sh` (subdomain search), RDAP/WHOIS registries (WHOIS), `download.db-ip.com` (IP geolocation database download), DNS servers chosen by the user. No telemetry, analytics or crash reports are collected.
+The SSH, file, database and network tools contact the hosts the user enters, and some of them use public services on the user's request: `crt.sh` (subdomain search), RDAP/WHOIS registries (WHOIS), `download.db-ip.com` (IP geolocation database download), DNS servers chosen by the user. The vulnerability check downloads public lists of fixes from `security-metadata.canonical.com`, `salsa.debian.org`, `www.cisa.gov`, `services.nvd.nist.gov`, `api.osv.dev`, `api.github.com` and `endoflife.date` and compares them on this computer: server addresses and package lists are not sent anywhere. No telemetry, analytics or crash reports are collected.
 
 ## License
 
